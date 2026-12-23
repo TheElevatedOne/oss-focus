@@ -3,11 +3,15 @@
 
   make.py sheet <out.svg>          the old and the new icon side by side, as a launcher shows them
   make.py apply soft <res dir>     ic_launcher_background / _foreground / _monochrome .xml
+  make.py png soft <res dir>       mipmap-*dpi/ic_launcher.png and ic_launcher_round.png (needs rsvg-convert)
   make.py store soft <out.svg>     the full square picture (the 512 px store icon is rendered from it)
 
 Everything lives on the 108 x 108 canvas of an adaptive icon; a launcher shows the middle 72 x 72 behind its mask.
+The launcher icon itself is the adaptive one (background, foreground and a one-colour layer that Android 13+ tints
+with the wallpaper's colours); the PNGs are what is shown where adaptive icons are not understood.
 """
 import math
+import subprocess
 import sys
 
 C = 54.0
@@ -121,6 +125,26 @@ def store_svg(name):
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72"><defs>{d1}{d2}</defs>{b1}{b2}</svg>\n'
 
 
+DENSITIES = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+
+
+def legacy_svg(name, round_):
+    """The icon with its shape baked in, on the 48 x 48 of a classic launcher icon (2 of margin on every side)."""
+    bg, fg, _ = ICONS[name]()
+    d1, b1 = svg_parts(bg, 'b')
+    d2, b2 = svg_parts(fg, 'f')
+    clip = '<circle cx="54" cy="54" r="36"/>' if round_ else '<rect x="18" y="18" width="72" height="72" rx="17" ry="17"/>'
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><defs>{d1}{d2}<clipPath id="shape">{clip}</clipPath></defs>'
+            f'<g transform="translate(2 2) scale({f(44 / 72)}) translate(-18 -18)"><g clip-path="url(#shape)">{b1}{b2}</g></g></svg>\n')
+
+
+def write_pngs(name, res):
+    for density, px in DENSITIES.items():
+        for file, round_ in (('ic_launcher.png', False), ('ic_launcher_round.png', True)):
+            subprocess.run(['rsvg-convert', '-w', str(px), '-h', str(px), '-o', f"{res}/mipmap-{density}/{file}"],
+                           input=legacy_svg(name, round_).encode(), check=True)
+
+
 def sheet_svg():
     names = ['now'] + list(ICONS)
     col, left, top = 232, 40, 70
@@ -203,6 +227,8 @@ def main(argv):
         open(argv[2], 'w').write(sheet_svg())
     elif len(argv) == 4 and argv[1] == 'store' and argv[2] in ICONS:
         open(argv[3], 'w').write(store_svg(argv[2]))
+    elif len(argv) == 4 and argv[1] == 'png' and argv[2] in ICONS:
+        write_pngs(argv[2], argv[3])
     elif len(argv) == 4 and argv[1] == 'apply' and argv[2] in ICONS:
         bg, fg, mono = ICONS[argv[2]]()
         for name, els in (('background', bg), ('foreground', fg), ('monochrome', mono)):
