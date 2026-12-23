@@ -201,7 +201,32 @@ object QuickActions {
     private const val INTERVAL = "interval"
 
     /** Everything the current mode and camera offer, in the order of the menu. */
+    /**
+     * What the top bar and the menu hold. While Night is on by itself the list is Photo's, so that nothing jumps
+     * about when it gets dark; what Night cannot do stays where it is, greyed.
+     */
     fun build(st: CamState, prefs: Prefs, cam: CameraController): List<QuickAction> {
+        if (st.tab == st.mode) {
+            return list(st, prefs, cam).also {
+                if (st.mode == Mode.PHOTO && st.ready) {
+                    photoKept = it
+                    photoCam = st.camId
+                }
+            }
+        }
+        val now = list(st, prefs, cam).associateBy { it.def.id }
+        // What Photo showed on this camera a moment ago; before it has been seen, what it would show as far as that can be told now.
+        val photo = photoKept.takeIf { photoCam == st.camId && it.isNotEmpty() } ?: list(st.copy(mode = st.tab, nightAuto = false), prefs, cam)
+        return photo.map { a ->
+            now[a.def.id] ?: QuickAction(a.def, a.icon, a.value, a.text, active = false, enabled = false, remind = false)
+        }
+    }
+
+    /** Photo's own list as last shown, and the camera it was for: the layout Night keeps while it is on by itself. */
+    private var photoKept: List<QuickAction> = emptyList()
+    private var photoCam = ""
+
+    private fun list(st: CamState, prefs: Prefs, cam: CameraController): List<QuickAction> {
         val out = ArrayList<QuickAction>()
         val photo = !st.mode.video
         val idle = !st.recording
@@ -371,7 +396,8 @@ object QuickActions {
         if (st.mode == Mode.VIDEO && st.videoRates.size > 1) {
             out += QuickAction(
                 def("fps"), value = "${st.videoRate} fps", text = st.videoRate.toString(), enabled = idle,
-                options = listOf("0" to "Highest") + st.videoRates.map { it.toString() to it.toString() },
+                // A rate the camera does not list and this phone has not shown yet: picking it tries it out.
+                options = listOf("0" to "Highest") + st.videoRates.map { it.toString() to if (it in st.videoTrials) "$it (try)" else it.toString() },
                 current = prefs[P.videoFps].let { if (it in st.videoRates) it.toString() else "0" }, onPick = { prefs[P.videoFps] = it.toInt() },
             )
         }

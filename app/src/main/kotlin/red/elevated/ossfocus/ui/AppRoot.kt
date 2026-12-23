@@ -45,7 +45,7 @@ fun AppRoot(activity: MainActivity, cam: CameraController, prefs: Prefs) {
                 }
                 else -> {
                     BackHandler { screen = "camera" }
-                    SettingsScreen(cam, prefs, onBack = { screen = "camera" }, onOpen = { screen = it })
+                    SettingsScreen(activity, cam, prefs, onBack = { screen = "camera" }, onOpen = { screen = it })
                 }
             }
         }

@@ -2041,17 +2041,17 @@ internal class StillPipeline(private val ctl: CameraController) {
     }
 
     /** A sweep smears what a camera at rest would not: where the scene is dim, a quarter of the exposure time at four times the gain. */
-    private fun shortExposure(b: CaptureRequest.Builder, c: CamInfo): Boolean {
+    private fun shortExposure(b: CaptureRequest.Builder, c: CamInfo, floorNs: Long = 4_000_000L): Boolean {
         val r = ctl.lastResult ?: return false
         val range = c.isoRange ?: return false
         val t = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return false
         var iso = (r.get(CaptureResult.SENSOR_SENSITIVITY) ?: return false).toLong()
         // Gain the camera adds after the sensor counts too, or the strip comes out darker than the viewfinder.
         if (Build.VERSION.SDK_INT >= 24) iso = iso * (r.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100
-        if (!c.manualSensor || t <= 5_000_000L || iso <= 0) return false
+        if (!c.manualSensor || t <= floorNs + 1_000_000L || iso <= 0) return false
         val ceiling = min(range.upper, max(c.maxAnalogIso, 1600)).toLong()
         if (iso >= ceiling) return false
-        val gain = min(min(4f, t / 4_000_000f), ceiling.toFloat() / iso)
+        val gain = min(min(4f, t.toFloat() / floorNs), ceiling.toFloat() / iso)
         if (gain < 1.3f) return false
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, (t / gain).toLong())
@@ -2137,6 +2137,8 @@ internal class StillPipeline(private val ctl: CameraController) {
             if (c.awbLock) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
             // A sweep smears what a camera at rest would not.
             if (sweep && kind == PanoType.SWEEP && shortExposure(b, c)) FLog.i(TAG, "$label: exposure shortened for the sweep, gain raised to match")
+            // Frame by frame from the hand: no longer than 1/60 s where the sensor's gain can make up for it.
+            if (sweep && kind != PanoType.SWEEP && shortExposure(b, c, 16_600_000L)) FLog.i(TAG, "$label: exposure shortened towards 1/60 s for frames from the hand, gain raised to match")
             b.addTarget(view)
             b.addTarget(reader.surface)
             val req = b.build()
@@ -2398,7 +2400,10 @@ internal class StillPipeline(private val ctl: CameraController) {
         val writer = prefs[P.dngWriter]
         // The system's writer knows the usual colour pattern only.
         val grouped = DngWriter.groups(chars, result, fw, fh) != null
-        val own = image == null || writer == "own" || grouped || (writer == "auto" && (zoom != null || levelScale != 1))
+        // A phone whose data the system's writer has refused twice (a tag it wants is missing) is not asked again.
+        val refused = "dngcreator:${c.id}"
+        val own = image == null || writer == "own" || grouped || (writer == "auto" && (zoom != null || levelScale != 1)) ||
+            (writer == "auto" && ctl.learned.skip(refused))
         val name = shot.name + ".dng"
         FLog.d(
             TAG,
@@ -2410,7 +2415,7 @@ internal class StillPipeline(private val ctl: CameraController) {
             DngWriter.write(os, f, DngWriter.Params(chars, result, shot.rotation, cropMode, zoom, levelScale))
         }
         if (own) return ownWrite()
-        val uri = ctl.saver.saveStream(name, "image/x-adobe-dng") { os ->
+        val uri = ctl.saver.saveStream(name, "image/x-adobe-dng", attempt = true) { os ->
             DngCreator(chars, result).use { dc ->
                 dc.setOrientation(MediaSaver.orientationTag(shot.rotation, false))
                 if (prefs[P.location]) ctl.location.current()?.let { dc.setLocation(it) }
@@ -2418,7 +2423,8 @@ internal class StillPipeline(private val ctl: CameraController) {
             }
         }
         if (uri != null) return uri
-        FLog.w(TAG, "DngCreator failed, using the built-in writer")
+        ctl.learned.failed(refused)
+        FLog.w(TAG, "DngCreator failed, using the built-in writer" + if (ctl.learned.skip(refused)) " (from now on without asking it first)" else "")
         return ownWrite()
     }
 

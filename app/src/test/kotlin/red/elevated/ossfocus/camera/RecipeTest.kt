@@ -189,7 +189,8 @@ class RecipeTest {
             val plans = Sizes.plans(ctx, back, Mode.VIDEO)
             assertEquals(60, plans.first().video!!.fps)
             assertEquals(r, plans.first().recipe)
-            assertTrue(60 in Sizes.videoRates(back, Size(3840, 2160)))
+            assertTrue(60 in Sizes.videoRates(ctx, back, Size(3840, 2160)))
+            assertTrue("what was found is no trial", 60 !in Sizes.videoTrials(ctx, back, Size(3840, 2160)) && !plans.first().trial)
             // The way back at 30 fps goes without the recipe.
             assertTrue(plans.any { it.video?.fps == 30 && it.recipe == null })
             // 1080p at 60 is listed: no recipe needed there.

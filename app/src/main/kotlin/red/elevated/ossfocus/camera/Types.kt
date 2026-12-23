@@ -90,6 +90,8 @@ class Plan(
      * it shows and records a cut of that at the size of [video]. No stream of the camera's goes to the encoder.
      */
     val framed: Boolean = false,
+    /** Its frame rate is one the camera does not list and nobody has seen arrive on this phone yet: watched, and left if it does not. */
+    val trial: Boolean = false,
 ) {
     /** What tells this layout from another one of the same name: its sizes, format and rate. */
     fun signature(): String = buildString {
@@ -197,6 +199,8 @@ data class CamState(
     val videoSizes: List<String> = emptyList(),
     val videoSize: String = "",
     val videoRates: List<Int> = emptyList(),
+    /** Those of [videoRates] the camera does not list and this phone has not shown yet: picking one is a trial. */
+    val videoTrials: List<Int> = emptyList(),
     val videoRate: Int = 30,
     /** Slow motion choices as "WxH@fps". */
     val slowOptions: List<String> = emptyList(),
@@ -320,7 +324,13 @@ data class CamState(
     val dualLayout: String = "pip",
     val infoLine: String = "",
     val engine: String = "",
-)
+) {
+    /**
+     * The mode the screen shows as chosen. Night that came on by itself in the dark is Photo with something added,
+     * not another mode: the mode bar and the top bar stay as they were.
+     */
+    val tab: Mode get() = if (nightAuto && mode == Mode.NIGHT) Mode.PHOTO else mode
+}
 
 /** Per-frame numbers for the Pro panel and the debug overlay. */
 data class Live(

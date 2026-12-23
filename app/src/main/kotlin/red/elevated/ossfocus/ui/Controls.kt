@@ -138,7 +138,8 @@ fun ModeStrip(st: CamState, onMode: (Mode) -> Unit, onMore: () -> Unit) {
     val strip = st.modes.take(st.stripCount)
     val hasMore = st.modes.size > st.stripCount
     // Pro video is the Pro mode's other half, although the camera runs as Video.
-    val current = if (st.proVideo) Mode.PRO else st.mode
+    // Night that came on by itself is Photo with something added: the bar stays on Photo.
+    val current = if (st.proVideo) Mode.PRO else st.tab
     if (current !in strip) {
         // A mode from the "More" sheet: its name with a way back, like a tab that can be closed.
         val idle = !st.recording && !st.longRunning

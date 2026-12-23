@@ -28,8 +28,9 @@ object ReportExporter {
         val model = (Build.MANUFACTURER + "-" + Build.MODEL).replace(Regex("[^A-Za-z0-9._-]+"), "_")
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val out = File(dir, "ossfocus-report-$model-$stamp.zip")
+        val t0 = android.os.SystemClock.elapsedRealtime()
         FLog.i("export", "Building a report")
-        val probe = DeviceProbe.run(ctx, catalog, progress)
+        val probe = probe(ctx, catalog, progress)
         progress("Packing")
         FLog.flush()
         ZipOutputStream(out.outputStream().buffered()).use { zip ->
@@ -67,8 +68,88 @@ object ReportExporter {
             }
             text("logcat.txt", logcat())
         }
-        FLog.i("export", "Report written: ${out.name} (${out.length() / 1024} kB)")
+        FLog.i("export", "Report written: ${out.name} (${out.length() / 1024} kB) in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
         return out
+    }
+
+    /**
+     * What the phone says about its cameras changes only with the system or the app: asked once (it takes seconds
+     * on a phone with slow extensions) and kept, so the next report is packed at once.
+     */
+    private fun probe(ctx: Context, catalog: CameraCatalog, progress: (String) -> Unit): JSONObject {
+        val listed = runCatching { catalog.manager.cameraIdList.joinToString(",") }.getOrDefault("?")
+        val key = Build.FINGERPRINT + "|" + BuildConfig.VERSION_CODE + "|" + listed
+        val kept = File(ctx.filesDir, "probe-kept.json")
+        runCatching {
+            if (kept.isFile) {
+                val o = JSONObject(kept.readText())
+                if (o.optString("key") == key) {
+                    FLog.i("export", "Camera probe: the one kept from an earlier report (same system, same app)")
+                    return o.getJSONObject("probe").put("time", System.currentTimeMillis()).put("keptFrom", o.optLong("at"))
+                }
+            }
+        }
+        val p = DeviceProbe.run(ctx, catalog, progress)
+        runCatching { kept.writeText(JSONObject().put("key", key).put("at", System.currentTimeMillis()).put("probe", p).toString()) }
+        return p
+    }
+
+    /** One thread for building and writing reports. It belongs to the app, not to a screen: leaving the page does not stop it. */
+    val worker: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "report") }
+
+    const val FOLDER = "OSS Focus"
+
+    /**
+     * The report into Download/OSS Focus, complete before it shows up there. The place as text, or null when it
+     * could not be written (nothing is left behind then).
+     */
+    fun saveToDownloads(ctx: Context, f: File): String? {
+        val shown = "Download/$FOLDER/${f.name}"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val r = ctx.contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = runCatching { r.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }
+                .onFailure { FLog.e("export", "No entry in Downloads for ${f.name}", it) }.getOrNull() ?: return null
+            return try {
+                (r.openOutputStream(uri) ?: throw java.io.IOException("no stream for $uri")).use { out -> f.inputStream().use { it.copyTo(out, 1 shl 16) } }
+                r.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                FLog.i("export", "Report saved: $shown (${f.length() / 1024} kB) -> $uri")
+                shown
+            } catch (t: Throwable) {
+                FLog.e("export", "Report could not be written to $shown", t)
+                runCatching { r.delete(uri, null, null) }
+                null
+            }
+        }
+        // Before Android 10: the folder itself, which needs the storage permission the camera asks for anyway.
+        return try {
+            @Suppress("DEPRECATION")
+            val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), FOLDER).apply { mkdirs() }
+            val part = File(dir, f.name + ".part")
+            f.inputStream().use { i -> part.outputStream().use { i.copyTo(it, 1 shl 16) } }
+            if (!part.renameTo(File(dir, f.name))) throw java.io.IOException("could not give ${part.name} its name")
+            FLog.i("export", "Report saved: $shown (${f.length() / 1024} kB)")
+            shown
+        } catch (t: Throwable) {
+            FLog.e("export", "Report could not be written to $shown", t)
+            null
+        }
+    }
+
+    /** The report into a file the user chose in the system's picker. An empty file is not left behind. */
+    fun saveTo(ctx: Context, f: File, uri: Uri): Boolean = try {
+        (ctx.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("no stream for $uri")).use { out -> f.inputStream().use { it.copyTo(out, 1 shl 16) } }
+        FLog.i("export", "Report saved to the chosen place: $uri (${f.length() / 1024} kB)")
+        true
+    } catch (t: Throwable) {
+        FLog.e("export", "Report could not be written to $uri", t)
+        runCatching { android.provider.DocumentsContract.deleteDocument(ctx.contentResolver, uri) }
+        false
     }
 
     private fun logcat(): String = try {

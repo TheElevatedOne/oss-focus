@@ -10,7 +10,6 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import red.elevated.ossfocus.log.FLog
 import kotlin.math.abs
-import kotlin.math.acos
 import kotlin.math.sqrt
 
 /**
@@ -83,7 +82,7 @@ internal class Motion(ctx: Context) : SensorEventListener {
     /** Phone to world at [timeNs] on the clock that counts through sleep, or null before the first reading. */
     fun at(timeNs: Long): FloatArray? = track.at(timeNs)
 
-    /** How fast the phone is turning, degrees a second, over the last tenth of a second. */
+    /** How fast the phone is turning, degrees a second, over the last 150 ms. */
     fun speed(): Float = track.speed()
 
     /** The time of the newest reading. */
@@ -149,7 +148,11 @@ internal class Motion(ctx: Context) : SensorEventListener {
 
         fun at(timeNs: Long): FloatArray? = quaternion(timeNs)?.let { PanoMath.fromQuaternion(it[0], it[1], it[2], it[3]) }
 
-        /** Degrees a second over the last tenth of a second kept. */
+        /**
+         * Degrees a second over the last 150 ms kept. From the turn between the two readings itself (its vector
+         * part), not from how far their product is from 1: at the float precision of a sensor reading that
+         * distance cannot tell a phone at rest from one turning at 3 degrees a second.
+         */
         @Synchronized
         fun speed(): Float {
             if (count < 2) return 0f
@@ -157,14 +160,27 @@ internal class Motion(ctx: Context) : SensorEventListener {
             var first = last
             for (i in count - 2 downTo 0) {
                 first = index(i)
-                if (times[last] - times[first] >= 100_000_000L) break
+                if (times[last] - times[first] >= 150_000_000L) break
             }
             val dt = (times[last] - times[first]) / 1e9f
             if (dt <= 0f) return 0f
             val a = first * 4
             val b = last * 4
-            val d = abs(quats[a] * quats[b] + quats[a + 1] * quats[b + 1] + quats[a + 2] * quats[b + 2] + quats[a + 3] * quats[b + 3]).coerceAtMost(1f)
-            return 2 * acos(d) / PanoMath.DEG / dt
+            val ax = quats[a]
+            val ay = quats[a + 1]
+            val az = quats[a + 2]
+            val aw = quats[a + 3]
+            val bx = quats[b]
+            val by = quats[b + 1]
+            val bz = quats[b + 2]
+            val bw = quats[b + 3]
+            // conj(a) * b
+            val w = aw * bw + ax * bx + ay * by + az * bz
+            val x = aw * bx - bw * ax - (ay * bz - az * by)
+            val y = aw * by - bw * ay - (az * bx - ax * bz)
+            val z = aw * bz - bw * az - (ax * by - ay * bx)
+            val angle = 2 * kotlin.math.atan2(sqrt(x * x + y * y + z * z), abs(w))
+            return angle / PanoMath.DEG / dt
         }
 
         companion object {

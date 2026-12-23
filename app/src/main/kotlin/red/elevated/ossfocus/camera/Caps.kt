@@ -81,6 +81,18 @@ interface Encoders {
 
 /** What the planner needs besides the camera: the user's settings and what the rest of the app can do. */
 interface PlanCtx {
+    /**
+     * A frame rate the camera does not list, chosen by hand on this phone before: 1 it arrived, -1 it did not,
+     * 0 nobody has tried.
+     */
+    fun rateTrial(c: CamCaps, size: Size, fps: Int): Int = 0
+
+    /**
+     * The maker's way to rates the camera does not list, where this camera lists the keys it needs: a trial goes
+     * that way first. Null when there is none, or when it has not helped at this size and rate.
+     */
+    fun rateRecipe(c: CamCaps, size: Size, fps: Int): red.elevated.ossfocus.profile.Recipe? = null
+
     val prefs: PrefSource
     val profile: DeviceProfile?
     val mode: Mode

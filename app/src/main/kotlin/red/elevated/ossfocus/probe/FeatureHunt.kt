@@ -102,9 +102,19 @@ class FeatureHunt(private val catalog: CameraCatalog) {
         )
         val stills = recipes.filter { it.kind == Recipe.STILL }.map { it to it.stillTargets(info, listedTop).take(2) }.filter { it.second.isNotEmpty() }
         val recorder = info.recorderSizes()
+        // Besides what the recipe names: the largest size of each shape (the makers' apps record 16:9 only, a 4:3
+        // sensor has more to give) at 60 fps, and 720p at 60 and 120.
+        val also = ArrayList<Pair<Size, Int>>()
+        for (ratio in listOf(16f / 9, 4f / 3)) {
+            recorder.filter { kotlin.math.abs(it.ratio() - ratio) / ratio < 0.02f && it.area() <= 4096L * 3072 }.maxByOrNull { it.area() }?.let { also += it to 60 }
+        }
+        recorder.firstOrNull { it.width == 1280 && it.height == 720 }?.let {
+            also += it to 60
+            also += it to 120
+        }
         val videos = recipes.filter { it.kind == Recipe.VIDEO }.map { r ->
-            r to r.videoTargets(info).filter { (s, fps) -> s in recorder && !Sizes.listedFps(info, s, fps) }
-                .sortedWith(compareBy({ -it.first.area() }, { it.second })).take(4)
+            r to (r.videoTargets(info) + also).distinct().filter { (s, fps) -> s in recorder && !Sizes.listedFps(info, s, fps) }
+                .sortedWith(compareBy({ -it.first.area() }, { it.second })).take(7)
         }.filter { it.second.isNotEmpty() }
         if (stills.isEmpty() && videos.isEmpty()) return o.put("note", "nothing above what the camera lists to ask for")
 

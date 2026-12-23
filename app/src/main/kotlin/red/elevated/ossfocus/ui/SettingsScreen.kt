@@ -59,9 +59,44 @@ import red.elevated.ossfocus.camera.CameraController
 import red.elevated.ossfocus.camera.Sizes
 import red.elevated.ossfocus.settings.BoolPref
 import red.elevated.ossfocus.settings.IntPref
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
+import red.elevated.ossfocus.settings.SettingsSearch
 import red.elevated.ossfocus.settings.P
 import red.elevated.ossfocus.settings.Prefs
 import red.elevated.ossfocus.settings.StrPref
+
+/**
+ * Set while the settings are searched: the pages are composed as they are, and [Section] and [Item] show only what
+ * matches. One per page, so that [section] is the page's own.
+ */
+class SettingsFilter(val query: String, val page: String, val found: androidx.compose.runtime.MutableIntState, val open: () -> Unit) {
+    /** The section the rows now being composed stand under: set by [Section], read by the [Item]s after it. */
+    var section: String = ""
+}
+
+val LocalSettingsFilter = androidx.compose.runtime.compositionLocalOf<SettingsFilter?> { null }
+
+/** What is typed into the search field; kept while a page found through it is open, dropped on the way back to the camera. */
+private val searchText = mutableStateOf("")
+
+/**
+ * The frame of a settings page: title, back arrow, and its rows in a scrolling column. While the settings are
+ * searched only the rows, to stand in the list of what was found.
+ */
+@Composable
+fun PageFrame(title: String, onBack: () -> Unit, top: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+    if (LocalSettingsFilter.current != null) {
+        content()
+        return
+    }
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(c.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        ScreenHeader(title, onBack)
+        top?.invoke()
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { content() }
+    }
+}
 
 @Composable
 fun ScreenHeader(title: String, onBack: () -> Unit) {
@@ -74,6 +109,12 @@ fun ScreenHeader(title: String, onBack: () -> Unit) {
 
 @Composable
 fun Section(title: String) {
+    val filter = LocalSettingsFilter.current
+    if (filter != null) {
+        // Not drawn in what was found; every row names it.
+        filter.section = title
+        return
+    }
     val c = MaterialTheme.colorScheme
     Text(
         title, color = c.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium,
@@ -84,6 +125,21 @@ fun Section(title: String) {
 @Composable
 fun Item(title: String, summary: String? = null, enabled: Boolean = true, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null) {
     val c = MaterialTheme.colorScheme
+    val filter = LocalSettingsFilter.current
+    if (filter != null) {
+        // Taken when this row is first composed, in its place after its section: it stays right when the row alone is drawn again.
+        val section = remember(filter, title) { filter.section }
+        if (!SettingsSearch.matches(filter.query, title, summary, section)) return
+        androidx.compose.runtime.DisposableEffect(filter) {
+            filter.found.intValue++
+            onDispose { filter.found.intValue-- }
+        }
+        // Where it lives; a tap goes there.
+        Text(
+            filter.page + if (section.isNotEmpty()) "  ›  $section" else "", color = c.primary, fontSize = 12.sp, maxLines = 1,
+            modifier = Modifier.fillMaxWidth().clickable { filter.open() }.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+        )
+    }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 60.dp)
             .clickable(enabled = enabled && onClick != null) { onClick?.invoke() }
@@ -180,27 +236,91 @@ private fun Category(icon: ImageVector, title: String, summary: String, onClick:
     }
 }
 
-/** Settings start page: the categories. */
+/** The field the settings are searched with. */
 @Composable
-fun SettingsScreen(cam: CameraController, prefs: Prefs, onBack: () -> Unit, onOpen: (String) -> Unit) {
+private fun SearchField(text: String, onText: (String) -> Unit) {
     val c = MaterialTheme.colorScheme
+    androidx.compose.material3.TextField(
+        value = text, onValueChange = onText, singleLine = true,
+        placeholder = { Text("Search settings") },
+        leadingIcon = { Icon(Icons.Filled.Search, null) },
+        trailingIcon = { if (text.isNotEmpty()) IconButton(onClick = { onText("") }) { Icon(Icons.Filled.Close, "Clear") } },
+        shape = CircleShape,
+        colors = androidx.compose.material3.TextFieldDefaults.colors(
+            focusedContainerColor = c.surfaceContainerHigh, unfocusedContainerColor = c.surfaceContainerHigh,
+            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+        ),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+    )
+}
+
+/** The categories: icon, name, what is in them, where they lead. */
+private class Cat(val icon: ImageVector, val title: String, val summary: String, val route: String)
+
+/** The pages whose rows the search goes through. "This phone" tells what the cameras have and is no setting; the two editors are found as categories. */
+private val searched = listOf("photo" to "Photo", "raw" to "RAW", "video" to "Video", "viewfinder" to "Viewfinder", "general" to "General", "limits" to "Limits")
+
+/** Settings start page: the categories, or what a search found in all of them. */
+@Composable
+fun SettingsScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, onBack: () -> Unit, onOpen: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    var query by searchText
+    val cats = listOf(
+        Cat(Icons.Filled.PhotoCamera, "Photo", "Size, format, HDR, night mode, burst", "settings/photo"),
+        Cat(Icons.Filled.RawOn, "RAW", "DNG capture, zoomed RAW, frame stacking", "settings/raw"),
+        Cat(Icons.Filled.Videocam, "Video", "Size, frame rate, codec, stabilisation, sound", "settings/video"),
+        Cat(Icons.Filled.GridOn, "Viewfinder", "Grid, level, histogram, focus peaking, touch", "settings/viewfinder"),
+        Cat(Icons.Filled.Tune, "General", "Volume keys, sounds, location, storage", "settings/general"),
+        Cat(Icons.Filled.Apps, "Camera modes", "Order of the mode bar and what sits behind More", "settings/modes"),
+        Cat(Icons.Filled.Dashboard, "Top bar and menu", "What sits on the top bar and what waits in the menu behind its arrow", "settings/quick"),
+        Cat(Icons.Filled.Speed, "Limits", "Everything runs at the most the phone gives; cap sizes, frame rates and processing here", "settings/limits"),
+        Cat(Icons.Filled.Smartphone, "This phone", "What the cameras offer and what OSS Focus does with it", "settings/phone"),
+        Cat(
+            Icons.Filled.BugReport, "Device support",
+            if (prefs[P.compatMode]) "Compatibility mode is on" else "Fine-tune mode" + (cam.catalog.profile?.let { ": ${it.name}" } ?: ""), "finetune",
+        ),
+    )
+    val searching = SettingsSearch.active(query)
+    // Back first empties the field, then leaves.
+    androidx.activity.compose.BackHandler(enabled = query.isNotEmpty()) { query = "" }
     Column(Modifier.fillMaxSize().background(c.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        ScreenHeader("Settings", onBack)
+        ScreenHeader("Settings") {
+            query = ""
+            onBack()
+        }
+        SearchField(query) { query = it }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Category(Icons.Filled.PhotoCamera, "Photo", "Size, format, HDR, night mode, burst") { onOpen("settings/photo") }
-            Category(Icons.Filled.RawOn, "RAW", "DNG capture, zoomed RAW, frame stacking") { onOpen("settings/raw") }
-            Category(Icons.Filled.Videocam, "Video", "Size, frame rate, codec, stabilisation, sound") { onOpen("settings/video") }
-            Category(Icons.Filled.GridOn, "Viewfinder", "Grid, level, histogram, focus peaking, touch") { onOpen("settings/viewfinder") }
-            Category(Icons.Filled.Tune, "General", "Volume keys, sounds, location, storage") { onOpen("settings/general") }
-            Category(Icons.Filled.Apps, "Camera modes", "Order of the mode bar and what sits behind More") { onOpen("settings/modes") }
-            Category(Icons.Filled.Dashboard, "Top bar and menu", "What sits on the top bar and what waits in the menu behind its arrow") { onOpen("settings/quick") }
-            Category(Icons.Filled.Speed, "Limits", "Everything runs at the most the phone gives; cap sizes, frame rates and processing here") { onOpen("settings/limits") }
-            Category(Icons.Filled.Smartphone, "This phone", "What the cameras offer and what OSS Focus does with it") { onOpen("settings/phone") }
-            Category(
-                Icons.Filled.BugReport, "Device support",
-                if (prefs[P.compatMode]) "Compatibility mode is on" else "Fine-tune mode" + (cam.catalog.profile?.let { ": ${it.name}" } ?: ""),
-            ) { onOpen("finetune") }
-            Item("OSS Focus ${BuildConfig.VERSION_NAME}", "Open source camera. No network access, no analytics.")
+            if (!searching) {
+                for (k in cats) Category(k.icon, k.title, k.summary) { onOpen(k.route) }
+                Item("OSS Focus ${BuildConfig.VERSION_NAME}", "Open source camera. No network access, no analytics.")
+            } else {
+                val q = query.trim()
+                val found = remember(q) { androidx.compose.runtime.mutableIntStateOf(0) }
+                val pages = cats.filter { SettingsSearch.matches(q, it.title, it.summary) }
+                for (k in pages) Category(k.icon, k.title, k.summary) { onOpen(k.route) }
+                // The pages themselves, with only the rows that match: what is found works here as it does there.
+                for ((page, title) in searched) {
+                    androidx.compose.runtime.key(page, q) {
+                        val filter = remember { SettingsFilter(q, title, found) { onOpen("settings/$page") } }
+                        androidx.compose.runtime.CompositionLocalProvider(LocalSettingsFilter provides filter) {
+                            SettingsPage(page, activity, cam, prefs, onBack = {})
+                        }
+                    }
+                }
+                androidx.compose.runtime.key("finetune", q) {
+                    val filter = remember { SettingsFilter(q, "Device support", found) { onOpen("finetune") } }
+                    androidx.compose.runtime.CompositionLocalProvider(LocalSettingsFilter provides filter) {
+                        FineTuneScreen(activity, cam, prefs, onBack = {})
+                    }
+                }
+                if (found.intValue == 0 && pages.isEmpty()) {
+                    Text(
+                        "No setting found for \u201c$q\u201d", color = c.onSurfaceVariant, fontSize = 14.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -266,9 +386,8 @@ fun SettingsPage(page: String, activity: MainActivity, cam: CameraController, pr
         "phone" -> "This phone"
         else -> "General"
     }
-    Column(Modifier.fillMaxSize().background(c.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        ScreenHeader(title, onBack)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    PageFrame(title, onBack) {
+        Column {
             when (page) {
                 "photo" -> {
                     Section("Picture")
@@ -381,8 +500,8 @@ fun SettingsPage(page: String, activity: MainActivity, cam: CameraController, pr
                     Choice(
                         prefs, P.autoNight, "In the dark",
                         listOf(
-                            "auto" to "Photo goes over to Night by itself, and back when it is light again",
-                            "offer" to "Photo offers Night, one tap away", "off" to "Nothing",
+                            "auto" to "Photo takes Night on by itself and drops it when it is light again; the mode bar stays on Photo",
+                            "offer" to "Photo offers Night with a moon to tap", "off" to "Nothing",
                         ),
                     )
                     IntChoice(

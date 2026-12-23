@@ -217,6 +217,9 @@ object P {
     val dualTry = BoolPref("ft_dual_try", false)
     val huntUnsure = BoolPref("ft_hunt_unsure", false)
 
+    /** For trying out what the app does in the dark (Night coming on in Photo) while it is light. */
+    val pretendDark = BoolPref("ft_pretend_dark", false)
+
     /** A maker's effect by its place among the controls ("blur", "beauty"): 0 = off, else its strength up to 100. */
     fun effect(slot: String) = IntPref("effect.$slot", 0)
 

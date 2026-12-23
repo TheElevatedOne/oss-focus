@@ -260,6 +260,38 @@ class PanoMathTest {
     }
 
     @Test
+    fun aSlowTurnIsMeasuredAndRestIsRest() {
+        // A phone held any way up, turning slowly about an axis that is none of the sensor's own: what a hand does.
+        val n0 = kotlin.math.sqrt(0.41f * 0.41f + 0.32f * 0.32f + 0.55f * 0.55f + 0.652f * 0.652f)
+        val b = floatArrayOf(0.41f / n0, -0.32f / n0, 0.55f / n0, 0.652f / n0)
+        val axis = floatArrayOf(0.6f, 0.64f, 0.48f)
+        for (rate in listOf(0.3f, 1f, 2.2f, 6f)) {
+            val track = Motion.Track()
+            for (i in 0..60) {
+                val half = rate * i * 0.005f * PanoMath.DEG / 2
+                val s = sin(half)
+                val r = floatArrayOf(axis[0] * s, axis[1] * s, axis[2] * s, cos(half))
+                // b * r
+                track.add(
+                    1_000_000_000L + i * 5_000_000L,
+                    b[3] * r[0] + b[0] * r[3] + b[1] * r[2] - b[2] * r[1],
+                    b[3] * r[1] - b[0] * r[2] + b[1] * r[3] + b[2] * r[0],
+                    b[3] * r[2] + b[0] * r[1] - b[1] * r[0] + b[2] * r[3],
+                    b[3] * r[3] - b[0] * r[0] - b[1] * r[1] - b[2] * r[2],
+                )
+            }
+            assertEquals("turning at $rate degrees a second", rate, track.speed(), rate * 0.05f + 0.03f)
+        }
+        // At rest, the reading flickering in its last digit as a sensor's does: still at rest, not "2 degrees a second".
+        val rest = Motion.Track()
+        for (i in 0..60) {
+            val up = if (i % 2 == 0) Math.ulp(b[0]) else 0f
+            rest.add(1_000_000_000L + i * 5_000_000L, b[0] + up, b[1] - up, b[2] + up, b[3])
+        }
+        assertTrue("at rest reads ${rest.speed()} degrees a second", rest.speed() < 0.05f)
+    }
+
+    @Test
     fun theSensorsReadingsAreReadBetween() {
         val track = Motion.Track()
         assertNull(track.at(5))

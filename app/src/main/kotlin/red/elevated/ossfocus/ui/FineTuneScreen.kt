@@ -72,14 +72,15 @@ fun FineTuneScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, 
         }
     }
 
+    val app = activity.applicationContext
+    val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val f = report
         if (uri != null && f != null) {
-            scope.launch(Dispatchers.IO) {
-                val ok = runCatching {
-                    activity.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
-                }.isSuccess
-                withContext(Dispatchers.Main) { Toast.makeText(activity, if (ok) "Report saved" else "Could not save the report", Toast.LENGTH_SHORT).show() }
+            // On the app's own thread: it goes on when this page, or the app's screen, is left.
+            ReportExporter.worker.execute {
+                val ok = ReportExporter.saveTo(app, f, uri)
+                main.post { Toast.makeText(app, if (ok) "Report saved" else "Could not save the report", Toast.LENGTH_SHORT).show() }
             }
         }
     }
@@ -96,27 +97,52 @@ fun FineTuneScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, 
         if (busy != null) return
         busy = "Collecting"
         cam.logState("report export")
-        scope.launch {
-            val f = withContext(Dispatchers.IO) {
-                runCatching { ReportExporter.build(activity, cam.catalog, prefs, active, hunt) { busy = it } }
-                    .onFailure { FLog.e("finetune", "Report failed", it) }.getOrNull()
-            }
-            busy = null
-            if (f == null) Toast.makeText(activity, "Could not build the report", Toast.LENGTH_LONG).show()
-            else {
-                report = f
-                then(f)
+        val a = active
+        val hn = hunt
+        // Built on the app's own thread, so that it is finished even when this page is left meanwhile.
+        ReportExporter.worker.execute {
+            val f = runCatching { ReportExporter.build(app, cam.catalog, prefs, a, hn) { s -> main.post { if (busy != null) busy = s } } }
+                .onFailure { FLog.e("finetune", "Report failed", it) }.getOrNull()
+            main.post {
+                busy = null
+                if (f == null) Toast.makeText(app, "Could not build the report", Toast.LENGTH_LONG).show()
+                else {
+                    report = f
+                    then(f)
+                }
             }
         }
     }
 
-    Column(Modifier.fillMaxSize().background(c.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        ScreenHeader("Device support", onBack)
-        busy?.let {
-            Text(it, color = c.onSurface, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+    /** Built and written in one go, with nothing in between that needs this screen. */
+    fun saveReport() {
+        if (busy != null) return
+        busy = "Collecting"
+        cam.logState("report export")
+        val a = active
+        val hn = hunt
+        ReportExporter.worker.execute {
+            val f = runCatching { ReportExporter.build(app, cam.catalog, prefs, a, hn) { s -> main.post { if (busy != null) busy = s } } }
+                .onFailure { FLog.e("finetune", "Report failed", it) }.getOrNull()
+            val where = f?.let { ReportExporter.saveToDownloads(app, it) }
+            main.post {
+                busy = null
+                if (f != null) report = f
+                Toast.makeText(app, if (where != null) "Saved to $where" else "Could not save the report", Toast.LENGTH_LONG).show()
+            }
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    }
+
+    PageFrame(
+        "Device support", onBack,
+        top = {
+            busy?.let {
+                Text(it, color = c.onSurface, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+    ) {
+        Column {
             Section("This phone")
             Item(
                 "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
@@ -159,6 +185,7 @@ fun FineTuneScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, 
             )
             Toggle(prefs, P.debugOverlay, "Live numbers in the viewfinder", "Camera id, active lens, ISO, shutter, focus, fps, 3A states", enabled = !compat)
             Toggle(prefs, P.verboseLog, "Verbose log", "Adds every capture result with its vendor tags and four viewfinder results a second")
+            Toggle(prefs, P.pretendDark, "Pretend it is dark", "Photo behaves as in a dark room (Night comes on by itself), for trying that out in daylight. Switch it off again afterwards")
 
             Section("Report")
             Item(
@@ -224,7 +251,8 @@ fun FineTuneScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, 
             Item("Share the report", "A zip with the probe, the test results, settings and logs. No photos, no location.", enabled = busy == null) {
                 buildReport { f -> runCatching { activity.startActivity(ReportExporter.shareIntent(activity, f)) } }
             }
-            Item("Save the report to a file", enabled = busy == null) {
+            Item("Save the report", "Into Download/${ReportExporter.FOLDER}, at once", enabled = busy == null) { saveReport() }
+            Item("Save the report as…", "Choose the place; the file is written when you are back here", enabled = busy == null) {
                 buildReport { f -> runCatching { saveLauncher.launch(f.name) } }
             }
 

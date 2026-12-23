@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FilterVintage
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -458,7 +459,7 @@ fun CameraScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, on
                     // A dark scene in Photo: one tap away from the night mode.
                     if (prefs[P.autoNight] == "offer" && st.mode == Mode.PHOTO && Mode.NIGHT in st.modes && st.capturing == 0 && live.iso >= 1600 && live.exposureNs >= 30_000_000L) {
                         Row(
-                            Modifier.clip(CircleShape).background(Vf.chip).clickable { cam.setMode(Mode.NIGHT) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                            Modifier.clip(CircleShape).background(Vf.chip).clickable { cam.nightHere() }.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Filled.Nightlight, null, Modifier.size(14.dp), tint = c.primary)
@@ -467,13 +468,14 @@ fun CameraScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, on
                         Spacer(Modifier.height(6.dp))
                     }
                     if (st.nightAuto && !st.longRunning && st.capturing == 0) {
-                        // Night that came on by itself: one tap back, and Photo then stays until it was light once.
+                        // Night that came on by itself, on the Photo tab: one tap takes it off, and off it stays until it was light once.
                         Row(
                             Modifier.clip(CircleShape).background(Vf.chip).clickable { cam.setMode(Mode.PHOTO) }.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Filled.Nightlight, null, Modifier.size(14.dp), tint = c.primary)
-                            Text("  Dark: Night came on  ·  back to Photo", color = Vf.content, fontSize = 12.sp)
+                            Text("  Night  ", color = Vf.content, fontSize = 12.sp)
+                            Icon(Icons.Filled.Close, "Night off for this scene", Modifier.size(14.dp), tint = Vf.content)
                         }
                         Spacer(Modifier.height(6.dp))
                     }

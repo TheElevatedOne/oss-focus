@@ -223,12 +223,35 @@ class CamInfo(
 
     override fun extensions(): Set<Int> = extList
 
+    /**
+     * Asked once and kept: on some phones this call goes into the maker's extension service and takes seconds
+     * (2 to 4.6 s each on a Xiaomi 15T Pro), and the planner asks it on every zoom step.
+     */
+    private val extSizes = HashMap<Long, List<Size>>()
+
     override fun extensionSizes(extension: Int, format: Int): List<Size> {
         if (Build.VERSION.SDK_INT < 31) return emptyList()
-        val e = extChars ?: return emptyList()
-        return runCatching {
-            if (format == 0) e.getExtensionSupportedSizes(extension, SurfaceTexture::class.java) else e.getExtensionSupportedSizes(extension, format)
-        }.getOrNull()?.sortedByDescending { it.width.toLong() * it.height }.orEmpty()
+        val key = (extension.toLong() shl 32) or (format.toLong() and 0xffffffffL)
+        synchronized(extSizes) {
+            extSizes[key]?.let { return it }
+            val e = extChars
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val list = if (e == null) emptyList() else runCatching {
+                if (format == 0) e.getExtensionSupportedSizes(extension, SurfaceTexture::class.java) else e.getExtensionSupportedSizes(extension, format)
+            }.getOrNull()?.sortedByDescending { it.width.toLong() * it.height }.orEmpty()
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            if (ms > 200) red.elevated.ossfocus.log.FLog.d("caminfo", "Camera $id: sizes of extension $extension in format $format took $ms ms to ask (kept from now on)")
+            extSizes[key] = list
+            return list
+        }
+    }
+
+    /** Everything the planner asks about the maker's extensions, asked ahead of time and away from the camera thread. */
+    fun warmExtensions() {
+        for (e in extensions()) {
+            extensionSizes(e, android.graphics.ImageFormat.JPEG)
+            extensionSizes(e, 0)
+        }
     }
 
     fun describe(): String =

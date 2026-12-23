@@ -364,9 +364,10 @@ internal object Sizes {
     /** The highest frame rate a video of this size runs at, under the user's cap. */
     fun topRate(ctx: PlanCtx, c: CamCaps, size: Size): Int {
         val cap = ctx.prefs[P.limitFps]
-        // A rate the feature hunt found is only taken by itself when the phone can also encode it.
+        // A rate the camera does not list itself (found by the feature hunt, or by a trial) is taken by itself up
+        // to 60: beyond that the phone gives up its stabilisation and the files grow fast, which is for a hand to choose.
         return RATES.lastOrNull {
-            (cap <= 0 || it <= cap) && (listedFps(c, size, it) || (rateWin(c, size, it) != null && (it <= 60 || ctx.encoders.hevc(size, it))))
+            (cap <= 0 || it <= cap) && (listedFps(c, size, it) || (it <= 60 && (rateWin(c, size, it) != null || ctx.rateTrial(c, size, it) > 0)))
         } ?: 30
     }
 
@@ -374,14 +375,31 @@ internal object Sizes {
     fun videoRate(ctx: PlanCtx, c: CamCaps, size: Size): Int {
         val want = ctx.prefs[P.videoFps]
         if (want <= 0) return if (ctx.safe) 30 else topRate(ctx, c, size)
-        if (fpsOk(c, size, want)) return want
-        val fps = RATES.lastOrNull { it <= want && fpsOk(c, size, it) } ?: 30
+        if (fpsOk(c, size, want) || ctx.rateTrial(c, size, want) > 0 || onTrial(ctx, c, size, want)) return want
+        val fps = RATES.lastOrNull { it <= want && (fpsOk(c, size, it) || ctx.rateTrial(c, size, it) > 0) } ?: 30
         FLog.i("sizes", "$size cannot do $want fps on camera ${c.id}, using $fps")
         return fps
     }
 
-    /** Frame rates to offer for this size. */
-    fun videoRates(c: CamCaps, size: Size): List<Int> = RATES.filter { fpsOk(c, size, it) }
+    /** Frame rates to offer for this size: what the camera lists, what was found, and what is worth a try. */
+    fun videoRates(ctx: PlanCtx, c: CamCaps, size: Size): List<Int> =
+        RATES.filter { fpsOk(c, size, it) || ctx.rateTrial(c, size, it) > 0 || onTrial(ctx, c, size, it) }
+
+    /** Those of [videoRates] that nobody has seen arrive on this phone yet. */
+    fun videoTrials(ctx: PlanCtx, c: CamCaps, size: Size): List<Int> = RATES.filter { onTrial(ctx, c, size, it) }
+
+    /** The rates many cameras deliver without listing them (their maker's own app records at them). */
+    val TRY_RATES = listOf(60, 120)
+
+    /**
+     * A rate worth trying by hand: not listed, not found, not failed before, and the phone can encode it. 120 only
+     * up to 4K. The session is watched then (CameraController.checkWonRate): what does not arrive is left and remembered.
+     */
+    fun onTrial(ctx: PlanCtx, c: CamCaps, size: Size, fps: Int): Boolean =
+        fps in TRY_RATES && !ctx.safe && !fpsOk(c, size, fps) && ctx.rateTrial(c, size, fps) == 0 &&
+            (fps <= 60 || size.area() <= 3840L * 2160) && (ctx.encoders.hevc(size, fps) || (fps <= 60 && size.area() <= 1920L * 1080))
+
+    fun rateKey(c: CamCaps, size: Size, fps: Int): String = "rate:${c.id}:${size.width}x${size.height}@$fps"
 
     private fun hevc(ctx: PlanCtx, size: Size, fps: Int): Boolean = when (ctx.prefs[P.videoCodec]) {
         "hevc" -> true
@@ -559,7 +577,11 @@ internal object Sizes {
                 val hevc = hevc(ctx, size, fps)
                 val pv = preview(c, size.ratio())
                 val snap = c.sizes(ImageFormat.JPEG).withRatio(size.ratio()).firstOrNull { it.area() <= size.area() }
-                val way = if (mode == Mode.VIDEO && !listedFps(c, size, fps)) rateWin(c, size, fps)?.recipe else null
+                val unlisted = mode == Mode.VIDEO && !listedFps(c, size, fps)
+                val win = if (unlisted) rateWin(c, size, fps) else null
+                // A rate chosen by hand that nobody has seen arrive here: the session is watched.
+                val trial = unlisted && win == null && onTrial(ctx, c, size, fps)
+                val way = win?.recipe ?: if (unlisted && (trial || ctx.rateTrial(c, size, fps) > 0)) ctx.rateRecipe(c, size, fps) else null
                 fun spec(h: Long, rate: Int = fps, s: Size = size, codec: Boolean = h != 0L || hevc) = VideoSpec(
                     s, rate,
                     captureFps = if (mode == Mode.TIMELAPSE) 30.0 / prefs[P.timelapseSpeed].coerceIn(2, 600) else null,
@@ -583,12 +605,12 @@ internal object Sizes {
                     }
                 }
                 if (hdr != null) {
-                    out += Plan("video-" + Hdr.key(hdr), pv, video = spec(hdr), recipe = way)
+                    out += Plan("video-" + Hdr.key(hdr), pv, video = spec(hdr), recipe = way, trial = trial)
                     // HLG is the format every 10-bit phone records: the way back from the rarer ones.
-                    if (hdr != Hdr.HLG && Hdr.HLG in hdrFormats(ctx, c, size, fps)) out += Plan("video-hlg", pv, video = spec(Hdr.HLG), recipe = way)
+                    if (hdr != Hdr.HLG && Hdr.HLG in hdrFormats(ctx, c, size, fps)) out += Plan("video-hlg", pv, video = spec(Hdr.HLG), recipe = way, trial = trial)
                 }
-                if (snap != null) out += Plan("video+snapshot", pv, ImageFormat.JPEG, snap, video = spec(0L), recipe = way)
-                out += Plan("video", pv, video = spec(0L), recipe = way)
+                if (snap != null) out += Plan("video+snapshot", pv, ImageFormat.JPEG, snap, video = spec(0L), recipe = way, trial = trial)
+                out += Plan("video", pv, video = spec(0L), recipe = way, trial = trial)
                 // The ways back when the phone does not deliver what it lists: 30 fps, then plain 1080p H.264.
                 if (fps > 30) out += Plan("video-30", pv, video = spec(0L, 30))
                 val safe = videoSizes(c).firstOrNull { it.width == 1920 && it.height == 1080 }
@@ -817,7 +839,7 @@ internal object Sizes {
         p.extension == CameraExtensionCharacteristics.EXTENSION_HDR -> "Phone's HDR"
         p.extension == CameraExtensionCharacteristics.EXTENSION_FACE_RETOUCH -> "Phone's face retouch"
         p.stackSize != null && ctl.mode == Mode.NIGHT && ctl.cam?.let { ctl.astroOn(it) } == true -> "Stars · ${Astro.short(ctl.prefs[P.astroSeconds])}"
-        p.stackSize != null && ctl.mode == Mode.NIGHT -> "Stack ×${ctl.prefs[P.nightFrames].coerceIn(2, 12)}"
+        p.stackSize != null && ctl.mode == Mode.NIGHT -> "Night ×${ctl.prefs[P.nightFrames].coerceIn(2, 12)}"
         p.stackSize != null && ctl.mode == Mode.PANORAMA -> ctl.panoType().label
         p.stackSize != null && ctl.mode == Mode.LONGEXP -> if (ctl.prefs[P.longType] == "smooth") "Frame average" else "Brightest pixel"
         p.stackSize != null -> "HDR bracket"

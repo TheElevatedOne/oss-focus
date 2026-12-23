@@ -220,6 +220,16 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     /** Set while the held lens runs through the camera that contains it, with every stream bound to the lens. */
     private var lockVia: String? = null
 
+    /**
+     * RAW in Photo and Pro: the lens the zoom is on, used the way a held one is but without the hold (the buttons
+     * and the slider go on as ever, and crossing into another lens starts the camera on that one). With a RAW
+     * stream in the session a camera of several lenses stays on its main one whatever the zoom. Null on the main lens.
+     */
+    private var rawStop: LensStop? = null
+
+    /** Lenses that gave no RAW when asked this way. */
+    private val rawNo = HashSet<String>()
+
     /** Lenses that do not open as a camera of their own, and lenses that cannot be held at all, in this run. */
     private val noOpen = HashSet<String>()
     private val noLock = HashSet<String>()
@@ -444,7 +454,20 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     private var darkSince = 0L
     private var lightSince = 0L
 
+    /** The moon offered in a dark scene was tapped: Night for this scene, on the Photo tab, gone when it is light again. */
+    fun nightHere() = h.post {
+        if (mode == Mode.PHOTO) changeMode(Mode.NIGHT, byHand = false)
+    }
+
     private fun changeMode(m: Mode, byHand: Boolean) {
+        if (m == mode && m == Mode.NIGHT && byHand && nightAuto) {
+            // Night chosen by hand while it was on by itself: it is the mode now, and stays when it gets light.
+            FLog.i(TAG, "Night, on by itself so far, chosen by hand: it stays")
+            nightAuto = false
+            prefs[P.lastMode] = m.name
+            _state.update { it.copy(nightAuto = false) }
+            return
+        }
         if (m == mode && proVideo && !recordingActive) {
             // Plain Video chosen while the Pro controls were on.
             proVideo = false
@@ -482,14 +505,18 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
      * Both only after the light has stayed that way for a moment, and never in the middle of a photo.
      */
     private fun watchLight(iso: Int, exposureNs: Long) {
-        if (iso <= 0 || exposureNs <= 0 || prefs[P.autoNight] != "auto" || intentMode || recordingActive) return
+        if (iso <= 0 || exposureNs <= 0 || intentMode || recordingActive) return
+        // Coming on by itself is a setting; going off again belongs to every Night that is not the mode itself.
+        val auto = prefs[P.autoNight] == "auto"
         val st = _state.value
         val now = SystemClock.elapsedRealtime()
-        val dark = iso >= 1600 && exposureNs >= 30_000_000L
-        val light = iso <= 640 || exposureNs <= 12_000_000L
+        // "Pretend it is dark" (Device support): to see what the dark does, in daylight.
+        val pretend = prefs[P.pretendDark]
+        val dark = pretend || (iso >= 1600 && exposureNs >= 30_000_000L)
+        val light = !pretend && (iso <= 640 || exposureNs <= 12_000_000L)
         val idle = st.ready && st.capturing == 0 && st.processing == 0 && !st.longRunning && st.countdown == 0 && !st.interval && st.focus == null
         when {
-            mode == Mode.PHOTO && Mode.NIGHT in st.modes -> {
+            auto && mode == Mode.PHOTO && Mode.NIGHT in st.modes -> {
                 if (light) nightDeclined = false
                 if (!dark || nightDeclined) {
                     darkSince = 0
@@ -605,10 +632,38 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     internal fun heldVia(): String? = lockVia
 
     /** [gesture] = pinch or slider; a little hysteresis then keeps the lens from flapping at a boundary. */
-    fun setZoom(z: Float, gesture: Boolean = true) = h.post {
-        if (sweep != null || panoRunning()) return@post
-        cancelZoomAnim()
-        applyZoom(z, gesture)
+    fun setZoom(z: Float, gesture: Boolean = true) {
+        // Only the newest value counts: a camera thread that is busy finds one zoom waiting, not a row of them.
+        if (zoomAsk.getAndSet(Pair(z, gesture)) != null) return
+        h.post {
+            val (v, g) = zoomAsk.getAndSet(null) ?: return@post
+            if (sweep != null || panoRunning()) return@post
+            cancelZoomAnim()
+            applyZoom(v, g)
+        }
+    }
+
+    private val zoomAsk = java.util.concurrent.atomic.AtomicReference<Pair<Float, Boolean>?>(null)
+
+    /** One zoom request to the camera at a time. */
+    private val pump = ZoomPump()
+    private var zoomSent: CaptureRequest? = null
+    private val pumpTick = Runnable { pumpDue() }
+
+    private fun pumpDue() {
+        val now = SystemClock.elapsedRealtime()
+        if (pump.due(now)) updateRepeating() else pump.wait(now).takeIf { it >= 0 }?.let { h.postDelayed(pumpTick, it + 1) }
+    }
+
+    /** The zoom moved: tell the camera, unless the request before this one has not shown a frame yet. */
+    private fun zoomRequest() {
+        val now = SystemClock.elapsedRealtime()
+        if (pump.changed(now)) {
+            updateRepeating()
+        } else {
+            h.removeCallbacks(pumpTick)
+            h.postDelayed(pumpTick, pump.wait(now) + 1)
+        }
     }
 
     /**
@@ -931,6 +986,11 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         catalog.load(compat, prefs[P.useProfile], prefs[P.hiddenCameras])
         extSupport.clear()
         loaded = true
+        // What the maker's extensions offer is slow to ask on some phones: ask it now, on a thread of its own.
+        if (!compat) {
+            val cams = listOfNotNull(catalog.back, catalog.front).flatMap { g -> g.devices.map { it.cam } }.distinctBy { it.id }
+            Thread({ cams.forEach { c -> runCatching { (c as? CamInfo)?.warmExtensions() } } }, "cam-warm").apply { isDaemon = true }.start()
+        }
         front = prefs[P.lastFacingFront] && catalog.front != null
         if (front && !loadedOnce) zoom = 1f
         loadedOnce = true
@@ -1196,6 +1256,48 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         openCamera()
     }
 
+    /** RAW is wanted where a camera of several lenses would keep it on its main one: the zoom then picks the lens. */
+    private fun rawFollows(g: FacingGroup): Boolean =
+        !compat && !intentMode && (mode == Mode.PHOTO || mode == Mode.PRO) && prefs[P.raw] != "off" && g.primary.cam.rawCapable &&
+            g.primary.cam.physicalIds.isNotEmpty() && lockStop == null && pickId == null && !macro && sweep == null && prefs[P.forcedCamera].isEmpty()
+
+    /** The lens RAW has to come from at zoom [z]; null on the main lens, and for a lens that has no RAW to give. */
+    private fun rawLens(g: FacingGroup, z: Float): LensStop? {
+        val stop = lensAt(g.stops, z) ?: return null
+        val id = stop.camId ?: return null
+        if (id in rawNo || id in noLock || learned.skip("rawlens:$id")) return null
+        val lens = catalog.info(id) ?: return null
+        return stop.takeIf { lens.rawCapable && lens.sizes(ImageFormat.RAW_SENSOR).isNotEmpty() }
+    }
+
+    /** The zoom has come to rest in another lens' stretch while RAW is on. */
+    private val rawSwitch = Runnable {
+        val g = group() ?: return@Runnable
+        if (recordingActive || sweep != null || device == null || (rawStop == null && !rawFollows(g))) return@Runnable
+        val want = rawLens(g, zoom)
+        if (want?.camId == rawStop?.camId) return@Runnable
+        if (!_state.value.ready) {
+            // Asked again as soon as the viewfinder runs.
+            pendingZoom = zoom
+            return@Runnable
+        }
+        FLog.i(TAG, "RAW at ${"%.2f".format(zoom)}x: lens ${rawStop?.let { "${it.camId} (${it.label}x)" } ?: "main"} -> ${want?.let { "${it.camId} (${it.label}x)" } ?: "main"}")
+        restart(Switching.LENS, "RAW follows the lens")
+    }
+
+    /** The lens the zoom is on gives no RAW (not on its own, not through its camera): the main lens does it from now on. */
+    private fun rawRefused(why: String) {
+        val stop = rawStop ?: return
+        val id = stop.camId ?: return
+        FLog.w(TAG, "RAW from lens $id (${stop.label}x) is not to be had ($why): the main lens is used at this zoom from now on")
+        rawNo += id
+        repeat(2) { learned.failed("rawlens:$id") }
+        rawStop = null
+        lockVia = null
+        toast("This phone gives no RAW from the ${stop.label}× lens: the main lens is used")
+        restart(Switching.LENS, "no RAW from this lens")
+    }
+
     private fun resolveCamera(g: FacingGroup): ZoomDevice {
         lockVia = null
         val forced = prefs[P.forcedCamera]
@@ -1215,19 +1317,26 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         }
         // A held lens: as a camera of its own where the phone lets it be opened, otherwise through the camera
         // that contains it. The phone's own night and portrait, and slow motion, choose their lens themselves.
-        val lock = lockStop
+        rawStop = null
+        val lock = lockStop ?: if (wantsExt < 0 && rawFollows(g)) rawLens(g, zoom) else null
+        // Not held: RAW goes with the lens of the zoom.
+        val byRaw = lockStop == null && lock != null
         val lockCam = lock?.camId
         if (lock != null && lockCam != null && wantsExt < 0 && mode != Mode.SLOWMO) {
             val lens = catalog.info(lockCam)
             val inside = lockCam in g.primary.cam.physicalIds
             when {
-                lens == null -> lockStop = null
-                lens.backwardCompatible && lens.map != null && !(inside && (lockCam in noOpen || learned.skip("open:$lockCam"))) ->
+                lens == null -> if (!byRaw) lockStop = null
+                lens.backwardCompatible && lens.map != null && !(inside && (lockCam in noOpen || learned.skip("open:$lockCam"))) -> {
+                    if (byRaw) rawStop = lock
                     return ZoomDevice(lens, lock.base)
+                }
                 inside && Build.VERSION.SDK_INT >= 28 -> {
                     lockVia = lockCam
+                    if (byRaw) rawStop = lock
                     return g.primary
                 }
+                byRaw -> rawNo += lockCam
                 else -> {
                     noLock += lockCam
                     lockStop = null
@@ -1299,6 +1408,9 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         if (lockVia != null) zoom = zoom.coerceAtLeast(lockFloor())
         // The held button, if it is this camera that it holds.
         val held = lockStop?.takeIf { lockVia != null || (solo && it.camId == zd.cam.id) }
+        // A lens open as a camera of its own only because RAW goes with the zoom.
+        val roam = solo && rawStop != null
+        if (rawStop != null) FLog.i(TAG, "RAW at ${"%.2f".format(zoom)}x comes from lens ${rawStop?.camId} (${rawStop?.label}x), " + if (lockVia != null) "through camera ${zd.cam.id}" else "open as a camera of its own")
         zoomDevice = zd
         val c = zd.cam
         cam = c
@@ -1314,21 +1426,23 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 error = null, mode = mode, modes = modes, stripCount = stripCount, front = c.isFront,
                 videoSizes = videoChoices(c),
                 videoSize = Sizes.video(this, c)?.let { "${it.width}x${it.height}" } ?: "",
-                videoRates = Sizes.video(this, c)?.let { Sizes.videoRates(c, it) } ?: listOf(30),
+                videoRates = Sizes.video(this, c)?.let { Sizes.videoRates(this, c, it) } ?: listOf(30),
+                videoTrials = Sizes.video(this, c)?.let { Sizes.videoTrials(this, c, it) }.orEmpty(),
                 videoRate = pl.firstOrNull()?.video?.fps ?: 30,
                 slowOptions = Sizes.highSpeedOptions(c).filter { it.third }.map { "${it.first.width}x${it.first.height}@${it.second}" }.distinct(),
                 slowCurrent = hsPlans(c).firstOrNull()?.video?.let { "${it.size.width}x${it.size.height}@${it.captureFps?.toInt()}" } ?: "",
                 snapFocus = mode == Mode.STREET && prefs[P.streetSnap] && c.manualFocus,
                 canFlip = catalog.back != null && catalog.front != null, camId = c.id,
                 zoom = zoom,
-                zoomMin = if (solo) zd.minDisplay else max(zoomWindow(g, pl.firstOrNull()).start, lockFloor()),
-                zoomMax = if (solo) zd.maxDisplay else zoomWindow(g, pl.firstOrNull()).endInclusive,
+                // A lens RAW is on for the moment stays part of the whole range: the zoom leads out of it again.
+                zoomMin = if (roam) g.minZoom else if (solo) zd.minDisplay else max(zoomWindow(g, pl.firstOrNull()).start, lockFloor()),
+                zoomMax = if (roam) min(g.maxZoom, 100f) else if (solo) zd.maxDisplay else zoomWindow(g, pl.firstOrNull()).endInclusive,
                 // The buttons stay while a lens is held: another one lets go of it.
-                stops = if (solo && held == null) emptyList() else if (solo) stopsFor(g, g.minZoom..g.maxZoom) else stopsFor(g, zoomWindow(g, pl.firstOrNull())),
+                stops = if (solo && held == null && !roam) emptyList() else if (solo) stopsFor(g, g.minZoom..g.maxZoom) else stopsFor(g, zoomWindow(g, pl.firstOrNull())),
                 lensLock = held?.zoom,
                 cameras = g.extras.map { it.cam.id to it.short },
                 picked = pickId?.takeIf { it == c.id }.orEmpty(),
-                lensCount = if (solo) 0 else stopsFor(g, zoomWindow(g, pl.firstOrNull())).count { it.kind != LensKind.PRESET && !it.fixedText },
+                lensCount = if (solo && !roam) 0 else stopsFor(g, zoomWindow(g, pl.firstOrNull())).count { it.kind != LensKind.PRESET && !it.fixedText },
                 zoomLocked = extOnly >= 0 && !extZoomSupported(c, extOnly),
                 sensorOrientation = c.orientation,
                 hasFlash = c.hasFlash,
@@ -1481,7 +1595,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
      * through the camera that contains it. True when that is what happened and the camera is starting again.
      */
     private fun lensDidNotOpen(c: CamInfo, why: String): Boolean {
-        val lock = lockStop ?: return false
+        val lock = lockStop ?: rawStop ?: return false
         if (lock.camId != c.id || lockVia != null || !soloCamera || c.id !in (group?.primary?.cam?.physicalIds ?: emptySet())) return false
         FLog.i(TAG, "Camera ${c.id} does not open on its own ($why): holding the lens through camera ${group?.primary?.cam?.id}")
         noOpen += c.id
@@ -1493,6 +1607,10 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
 
     /** The held lens does not run through its camera either: let go of it and say so. */
     private fun lockFailed(why: String) {
+        if (rawStop != null) {
+            rawRefused(why)
+            return
+        }
         val id = lockVia ?: return
         FLog.w(TAG, "Lens $id cannot be held through camera ${cam?.id} ($why): lock released")
         noLock += id
@@ -1548,9 +1666,34 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     private fun checkWonRate(fps: Float) {
         val p = plan ?: return
         val v = p.video ?: return
-        if (p.recipe == null || rateSettled) return
+        if ((p.recipe == null && !p.trial) || rateSettled) return
         if (++rateChecks < 3) return
         rateSettled = true
+        val c = cam
+        if (p.trial && c != null) {
+            // A rate the camera does not list, chosen by hand for the first time on this phone.
+            val key = Sizes.rateKey(c, v.size, v.fps)
+            if (fps >= v.fps * 0.9f) {
+                learned.measured(key, fps)
+                FLog.i(TAG, "Plan '${p.label}': %.1f of %d fps arrive although the camera does not list the rate: kept".format(fps, v.fps))
+                toast("${v.fps} fps works here")
+                h.post { publishRates() }
+            } else if (v.hdr != 0L) {
+                // It may be the 10-bit format that does not go at this rate: the same rate without it comes next.
+                experimentFailed("%.0f fps arrive instead of %d in HDR".format(fps, v.fps), tell = false)
+            } else if (p.recipe != null) {
+                // Said twice: a single failure counts as chance elsewhere, this one was measured.
+                learned.failed("$key:way")
+                learned.failed("$key:way")
+                FLog.w(TAG, "Plan '${p.label}': %.0f of %d fps arrive the ${p.recipe.maker} way '${p.recipe.id}'; once more without it".format(fps, v.fps))
+                h.post { restart(Switching.MODE, "frame rate on trial, without the maker's key") }
+            } else {
+                learned.failed(key)
+                learned.failed(key)
+                experimentFailed("%.0f fps arrive instead of %d".format(fps, v.fps))
+            }
+            return
+        }
         if (fps < v.fps * 0.8f) {
             experimentFailed("%.0f fps arrive instead of %d".format(fps, v.fps))
         } else {
@@ -1558,10 +1701,32 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         }
     }
 
-    internal fun experimentFailed(why: String) = h.post {
+    /** The rate chip's choices, after a trial has turned out. */
+    private fun publishRates() {
+        val c = cam ?: return
+        val size = Sizes.video(this, c) ?: return
+        _state.update { it.copy(videoRates = Sizes.videoRates(this, c, size), videoTrials = Sizes.videoTrials(this, c, size)) }
+    }
+
+    override fun rateRecipe(c: CamCaps, size: Size, fps: Int): Recipe? {
+        if (learned.skip(Sizes.rateKey(c, size, fps) + ":way")) return null
+        // An ordinary session only: a session type of the maker's own is for the feature hunt to try.
+        return catalog.recipes.firstOrNull { it.kind == Recipe.VIDEO && it.sessionType == null && it.sessionTags.isNotEmpty() && it.applies(c) }
+    }
+
+    override fun rateTrial(c: CamCaps, size: Size, fps: Int): Int {
+        val key = Sizes.rateKey(c, size, fps)
+        return when {
+            (learned.value(key) ?: 0f) >= fps * 0.9f -> 1
+            learned.skip(key) -> -1
+            else -> 0
+        }
+    }
+
+    internal fun experimentFailed(why: String, tell: Boolean = true) = h.post {
         val c = cam ?: return@post
         val p = plan ?: return@post
-        if (!p.label.startsWith("hires-hidden") && p.recipe == null) return@post
+        if (!p.label.startsWith("hires-hidden") && p.recipe == null && !p.trial) return@post
         FLog.w(TAG, "Plan '${p.label}' dropped: $why")
         // What the feature hunt found did not hold in real use: forgotten until the hunt runs again.
         val v = p.video
@@ -1570,7 +1735,13 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 ?.let { catalog.dropWin(c, it) }
         }
         if (markBad(c, p)) {
-            toast(if (v != null) "This frame rate did not hold, back to the listed ones" else "The full sensor size did not arrive this way, trying the next")
+            if (tell) toast(
+                when {
+                    v != null && p.trial -> "${v.fps} fps does not arrive on this phone at this size"
+                    v != null -> "This frame rate did not hold, back to the listed ones"
+                    else -> "The full sensor size did not arrive this way, trying the next"
+                },
+            )
             restart(Switching.MODE, "experimental plan failed")
         }
     }
@@ -1805,6 +1976,9 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         lostBuffers = 0
         lastFrameAt = 0L
         lastRepeating = ""
+        zoomSent = null
+        pump.reset()
+        h.removeCallbacks(pumpTick)
         lastPhysical = null
         lastAf = -1
         lastAe = -1
@@ -1934,6 +2108,10 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                     strengthName = if (p.extension >= 0) strengthName(c, p.extension) else null,
                     strength = if (p.extension >= 0) prefs[strengthPref(p.extension)] else -1,
                 )
+            }
+            if (rawStop != null && p.rawSize == null) {
+                // The lens runs, but only on a layout without RAW: not what it was opened for.
+                h.post { if (myGen == gen) rawRefused("only plan '${p.label}' without RAW worked there") }
             }
             val g = group
             if (g != null && !soloCamera) {
@@ -2278,6 +2456,17 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     private fun mine(s: CameraCaptureSession) = s === session || session is CameraConstrainedHighSpeedCaptureSession
 
     internal val previewCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(s: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+            // The first frame of the newest request: a zoom value that waited behind it can go out.
+            if (request === zoomSent && mine(s)) {
+                zoomSent = null
+                if (pump.arrived(SystemClock.elapsedRealtime())) {
+                    h.removeCallbacks(pumpTick)
+                    updateRepeating()
+                }
+            }
+        }
+
         override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             if (!mine(s)) return
             // High speed: up to 240 results a second; every frame is counted, one in eight is looked at.
@@ -2383,6 +2572,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 s.setRepeatingBurst(list, previewCallback, h)
             } else {
                 logRepeating("${if (p.video != null) "RECORD" else "PREVIEW"} -> $targets", req)
+                zoomSent = req
                 s.setRepeatingRequest(req, previewCallback, h)
             }
         } catch (e: Exception) {
@@ -2945,6 +3135,26 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 return
             }
         }
+        if (rawStop != null || rawFollows(g)) {
+            // RAW comes from the lens the zoom is on: into another lens' stretch means the camera starts on that one.
+            val has = rawStop
+            var want = rawLens(g, z)
+            val hasBase = has?.base ?: 1f
+            val wantBase = want?.base ?: 1f
+            // While pinching, only move up to the next lens once clearly past its start.
+            if (gesture && want?.camId != has?.camId && wantBase > hasBase && z < wantBase * 1.04f) want = has
+            if (want?.camId != has?.camId) {
+                if (abs(z - zoom) < 0.0005f) return
+                zoom = z
+                _state.update { it.copy(zoom = z) }
+                // The picture follows as far as this lens goes; the rest comes with the other one.
+                zoomRequest()
+                h.removeCallbacks(rawSwitch)
+                h.postDelayed(rawSwitch, 280)
+                return
+            }
+            h.removeCallbacks(rawSwitch)
+        }
         val inExtension = (plan?.extension ?: -1) >= 0 || (mode == Mode.NIGHT && plan == null)
         if (!solo && lockVia == null && !recordingActive && mode != Mode.PORTRAIT && !inExtension) {
             var target = g.resolve(z)
@@ -2968,7 +3178,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         if (abs(z - zoom) < 0.0005f) return
         zoom = z
         _state.update { it.copy(zoom = z) }
-        updateRepeating()
+        zoomRequest()
         h.removeCallbacks(zoomSettled)
         h.postDelayed(zoomSettled, 400)
     }
@@ -3004,7 +3214,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
 
     /** One press, one photo from every lens: wanted, and possible right now? */
     internal fun sweepWanted(): Boolean =
-        prefs[P.allLenses] && mode == Mode.PHOTO && !intentMode && lockStop == null && pickId == null && !macro && !soloCamera &&
+        prefs[P.allLenses] && mode == Mode.PHOTO && !intentMode && lockStop == null && rawStop == null && pickId == null && !macro && !soloCamera &&
             sweep == null && sweepStops().size >= 2
 
     internal fun startSweep() {

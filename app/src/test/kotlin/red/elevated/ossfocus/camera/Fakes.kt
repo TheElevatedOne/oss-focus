@@ -47,7 +47,10 @@ class FakeCtx(
     private val nightByExtension: Boolean = true,
     private val extHere: Boolean = true,
     private val extEverywhere: Boolean = false,
+    /** Frame rates tried by hand before, by [Sizes.rateKey]: 1 arrived, -1 did not. */
+    private val trials: Map<String, Int> = emptyMap(),
 ) : PlanCtx {
+    override fun rateTrial(c: CamCaps, size: Size, fps: Int) = trials[Sizes.rateKey(c, size, fps)] ?: 0
     override fun extensionHere(c: CamCaps, extension: Int) = extHere
     override fun extensionEverywhere(c: CamCaps, extension: Int) = extEverywhere
     override fun nightExtension(c: CamCaps) = nightByExtension && android.hardware.camera2.CameraExtensionCharacteristics.EXTENSION_NIGHT in Sizes.extensionsOf(this, c)

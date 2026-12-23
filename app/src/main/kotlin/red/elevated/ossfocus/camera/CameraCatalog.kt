@@ -65,6 +65,15 @@ class LensStop(val zoom: Float, val kind: LensKind, text: String? = null, val ca
     }
 }
 
+/**
+ * The lens whose own view the zoom [z] lies in: the last real lens starting at or below it. Null on the main lens
+ * and its crops (the 2x button), and where no lens is known for that stretch of the range.
+ */
+fun lensAt(stops: List<LensStop>, z: Float): LensStop? {
+    val s = stops.filter { it.camId != null && !it.fixedText && it.kind != LensKind.PRESET && it.base <= z + 0.001f }.maxByOrNull { it.base }
+    return s?.takeIf { it.kind != LensKind.MAIN }
+}
+
 /** All cameras looking the same way, stitched into one continuous zoom range. */
 class FacingGroup(
     val front: Boolean,

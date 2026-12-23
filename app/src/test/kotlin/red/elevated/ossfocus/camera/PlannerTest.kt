@@ -101,7 +101,14 @@ class PlannerTest {
                     assertTrue("$at: ${v.captureFps} is not a high speed rate", c.highSpeedRanges(v.size).any { it.upper == v.captureFps?.toInt() })
                 } else {
                     assertTrue("$at: video ${v.size} is not listed", v.size in c.recorderSizes())
-                    if (v.captureFps == null) assertTrue("$at: ${v.fps} fps is not possible at ${v.size}", v.fps == 30 || Sizes.fpsOk(c, v.size, v.fps))
+                    // A rate on trial is the one thing asked for that the camera does not list: only by the user's
+                    // own choice, never in compatibility mode, and with a listed rate behind it to fall back on.
+                    if (p.trial) {
+                        assertTrue("$at: a trial without the user asking for ${v.fps} fps", !ctx.safe && ctx.prefs[P.videoFps] == v.fps)
+                        assertTrue("$at: a trial with no way back", list.any { it.video != null && !it.trial && !it.highSpeed })
+                    } else if (v.captureFps == null) {
+                        assertTrue("$at: ${v.fps} fps is not possible at ${v.size}", v.fps == 30 || Sizes.fpsOk(c, v.size, v.fps))
+                    }
                     if (v.tenBit) assertTrue("$at: 10-bit without HEVC", v.hevc)
                     assertTrue("$at: bitrate ${v.bitrate}", v.bitrate in 1_000_000..ctx.encoders.maxBitrate(v.hevc))
                 }
@@ -184,7 +191,8 @@ class PlannerTest {
             assertEquals(Size(4096, 3072), it.size)
             assertEquals(30, it.fps)
         }
-        first(P.videoFps to 60).let { assertEquals("60 fps is not there at 4K, so the next lower rate", 30, it.fps) }
+        // 60 fps is not listed at 4K: asked for by hand it is tried, and watched (aRateTheCameraDoesNotListIsOfferedOnTrial).
+        first(P.videoFps to 60).let { assertEquals(60, it.fps) }
         first(P.videoFps to 24).let { assertEquals(24, it.fps) }
         first(P.videoCodec to "h264", P.videoHdr to false).let { assertFalse(it.hevc || it.hlg) }
         first(P.videoSize("0") to "1920x1080").let { assertEquals(60, it.fps) }
@@ -497,8 +505,76 @@ class PlannerTest {
         assertTrue(Sizes.fpsOk(big, Size(1920, 1080), 120))
         assertFalse(Sizes.fpsOk(big, Size(3840, 2160), 120))
         assertFalse("30 fps is not claimed where a frame takes 41.6 ms", Sizes.fpsOk(big, Size(7680, 4320), 30))
-        assertEquals(listOf(24, 30, 60), Sizes.videoRates(back, Size(1920, 1080)))
-        assertEquals(listOf(24, 30), Sizes.videoRates(back, Size(3840, 2160)))
+        // In compatibility mode only what the camera lists.
+        val plain = FakeCtx(safe = true)
+        assertEquals(listOf(24, 30, 60), Sizes.videoRates(plain, back, Size(1920, 1080)))
+        assertEquals(listOf(24, 30), Sizes.videoRates(plain, back, Size(3840, 2160)))
+    }
+
+    @Test
+    fun rawGoesWithTheLensOfTheZoom() {
+        // klimt's back cameras as the zoom strip has them: ultra wide .6, main 1, a 2x crop of the main lens, tele 5.
+        val stops = listOf(
+            LensStop(0.6f, LensKind.ULTRAWIDE, null, "4", 0.59f), LensStop(1f, LensKind.MAIN, null, "2", 1f),
+            LensStop(2f, LensKind.PRESET, null, "2", 1f), LensStop(5f, LensKind.TELE, null, "3", 5f),
+        )
+        assertEquals("4", lensAt(stops, 0.6f)?.camId)
+        assertEquals("the ultra wide lens until the main one starts", "4", lensAt(stops, 0.95f)?.camId)
+        // The main lens, and its crops, need nothing special: there RAW comes off the main sensor anyway.
+        assertNull(lensAt(stops, 1f))
+        assertNull(lensAt(stops, 2f))
+        assertNull(lensAt(stops, 4.9f))
+        assertEquals("3", lensAt(stops, 5f)?.camId)
+        assertEquals("3", lensAt(stops, 30f)?.camId)
+        // Below the first lens there is nothing to choose, and a button with no lens behind it is none.
+        assertNull(lensAt(stops, 0.3f))
+        assertNull(lensAt(listOf(LensStop(0.6f, LensKind.ULTRAWIDE), LensStop(1f, LensKind.MAIN, null, "0", 1f)), 0.7f))
+        // Street's focal length buttons are no lenses.
+        assertNull(lensAt(listOf(LensStop(1f, LensKind.MAIN, null, "0", 1f), LensStop(3f, LensKind.TELE, "75", "3", 3f)), 3f))
+    }
+
+    @Test
+    fun aRateTheCameraDoesNotListIsOfferedOnTrial() {
+        val uhd = Size(3840, 2160)
+        val ctx = FakeCtx(mode = Mode.VIDEO)
+        ctx.prefs[P.videoSize("0")] = "3840x2160"
+        // The camera lists 24 and 30 at 4K. 60 and 120 are what its maker's own app records at: offered, marked.
+        assertEquals(listOf(24, 30, 60, 120), Sizes.videoRates(ctx, back, uhd))
+        assertEquals(listOf(60, 120), Sizes.videoTrials(ctx, back, uhd))
+        assertEquals(listOf(120), Sizes.videoTrials(ctx, back, Size(1920, 1080)))
+        // Nothing changes until one is chosen: "highest" is the highest that is known.
+        val auto = Sizes.plans(ctx, back, Mode.VIDEO)
+        assertEquals(30, auto.first().video!!.fps)
+        assertTrue(auto.none { it.trial })
+        // Chosen by hand: the session asks for it and is watched; 30 fps stays as the way back.
+        ctx.prefs[P.videoFps] = 60
+        val tried = Sizes.plans(ctx, back, Mode.VIDEO)
+        assertEquals(60, tried.first().video!!.fps)
+        assertTrue(tried.first().trial && tried.first().recipe == null)
+        assertTrue(tried.any { it.video?.fps == 30 && !it.trial })
+        // It arrived: from then on it is a rate like any other, also for "highest". 120 stays a matter of choice.
+        val came = FakeCtx(mode = Mode.VIDEO, trials = mapOf(Sizes.rateKey(back, uhd, 60) to 1, Sizes.rateKey(back, uhd, 120) to 1))
+        came.prefs[P.videoSize("0")] = "3840x2160"
+        assertEquals(60, Sizes.plans(came, back, Mode.VIDEO).first().video!!.fps)
+        assertTrue(Sizes.plans(came, back, Mode.VIDEO).none { it.trial })
+        assertEquals(emptyList<Int>(), Sizes.videoTrials(came, back, uhd))
+        came.prefs[P.videoFps] = 120
+        assertEquals(120, Sizes.plans(came, back, Mode.VIDEO).first().video!!.fps)
+        // It did not arrive: not offered again, and the choice falls back to what there is.
+        val gone = FakeCtx(mode = Mode.VIDEO, trials = mapOf(Sizes.rateKey(back, uhd, 60) to -1))
+        gone.prefs[P.videoSize("0")] = "3840x2160"
+        gone.prefs[P.videoFps] = 60
+        assertEquals(listOf(24, 30, 120), Sizes.videoRates(gone, back, uhd))
+        assertEquals(30, Sizes.plans(gone, back, Mode.VIDEO).first().video!!.fps)
+        // A phone without an encoder for it is not sent trying: 60 at 1080p at most (H.264 does that).
+        val weak = FakeCtx(mode = Mode.VIDEO, encoders = FakeEncoders(hevcWidth = 0))
+        assertEquals(emptyList<Int>(), Sizes.videoTrials(weak, back, uhd))
+        // 120 fps beyond 4K is nobody's camera.
+        assertFalse(Sizes.onTrial(ctx, big, Size(7680, 4320), 120))
+        // The 4:3 sizes, which no maker's app records at all, are tried the same way.
+        val open = FakeCtx(MapPrefs(P.videoAspect to "4:3", P.videoFps to 60), mode = Mode.VIDEO)
+        val p43 = Sizes.plans(open, back, Mode.VIDEO).first()
+        assertTrue("${p43.video}", p43.video!!.fps == 60 && p43.trial && p43.video!!.size.width * 3 == p43.video!!.size.height * 4)
     }
 
     @Test

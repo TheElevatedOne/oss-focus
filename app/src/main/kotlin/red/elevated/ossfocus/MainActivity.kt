@@ -163,6 +163,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         FLog.d(TAG, "Activity stopped (finishing=$isFinishing)")
+        // Out of sight, the app can be ended at any moment: what was logged is on the disk before that.
+        FLog.flush(400)
         super.onStop()
     }
 

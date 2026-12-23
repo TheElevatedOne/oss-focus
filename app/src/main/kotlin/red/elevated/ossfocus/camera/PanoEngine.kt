@@ -93,6 +93,12 @@ internal class PanoEngine(
     private var taken = BooleanArray(0)
     private var holdOn = -1
     private var holdSince = 0L
+
+    /** The dot the camera points at, and since when: the longer it waits there, the less still it has to be. */
+    private var aimOn = -1
+    private var aimSince = 0L
+    private var aimTold = 0L
+    private var limitNow = 0f
     private var reach = PanoMath.FISHEYE_REACH
 
     /** Frames on the canvas. */
@@ -279,7 +285,25 @@ internal class PanoEngine(
             }
         }
         val now = SystemClock.elapsedRealtime()
-        if (best >= 0 && bestAngle <= CATCH && speed <= stillBelow(exposureNs)) {
+        if (best >= 0 && bestAngle <= CATCH) {
+            if (aimOn != best) {
+                aimOn = best
+                aimSince = now
+                aimTold = now
+            }
+        } else {
+            aimOn = -1
+        }
+        // A hand never holds a phone as still as a tripod: after 0.6 s on the dot the bar comes down, and by
+        // about 3 s any frame is taken. A slightly soft frame beats a panorama that never begins.
+        val waited = if (aimOn >= 0) now - aimSince else 0L
+        val limit = (stillBelow(exposureNs) * (1f + ((waited - PATIENCE_MS).toFloat() / PATIENCE_MS).coerceAtLeast(0f))).coerceAtMost(30f)
+        limitNow = limit
+        if (aimOn >= 0 && speed > limit && now - aimTold >= 1000) {
+            aimTold = now
+            FLog.d(TAG, "${type.label}: on dot ${best + 1} for $waited ms, ${"%.1f".format(bestAngle)} degrees off, turning at ${"%.1f".format(speed)} degrees a second (taken under ${"%.1f".format(limit)})")
+        }
+        if (best >= 0 && bestAngle <= CATCH && speed <= limit) {
             if (holdOn != best) {
                 holdOn = best
                 holdSince = now
@@ -287,6 +311,8 @@ internal class PanoEngine(
             if (now - holdSince >= HOLD_MS) {
                 taken[best] = true
                 holdOn = -1
+                aimOn = -1
+                FLog.d(TAG, "${type.label}: frame ${frames + 1} on dot ${best + 1}, ${"%.1f".format(bestAngle)} degrees off at ${"%.1f".format(speed)} degrees a second (under ${"%.1f".format(limit)}), after $waited ms on it")
                 if (frames == 0 && !lensChecked) {
                     // Kept until the lens is checked, which may mean laying this frame a second time.
                     val p = img.planes
@@ -396,8 +422,9 @@ internal class PanoEngine(
 
     /** Turning slower than this (degrees a second) smears a frame by less than a pixel and a half. */
     private fun stillBelow(exposureNs: Long): Float {
-        if (exposureNs <= 0 || f <= 0) return 2.2f
-        return (1.5f / (exposureNs / 1e9f * f) / PanoMath.DEG).coerceIn(1.2f, 2.2f)
+        if (exposureNs <= 0 || f <= 0) return 5f
+        // What smears a frame by two and a half pixels during its exposure; a hand at rest turns at 1 to 4 degrees a second.
+        return (2.5f / (exposureNs / 1e9f * f) / PanoMath.DEG).coerceIn(4f, 12f)
     }
 
     /** Sweeping faster than this smears the frames by more than three pixels. */
@@ -531,7 +558,7 @@ internal class PanoEngine(
             out += PanoDot(v[0], v[1], inView, i == nearest)
         }
         val across = if (sensorOrientation % 180 == 90) h else w
-        val still = speed <= stillBelow(exposureNs)
+        val still = speed <= (if (aimOn >= 0 && limitNow > 0f) limitNow else stillBelow(exposureNs))
         guide = PanoGuide(
             type, running = true,
             dots = out,
@@ -653,10 +680,13 @@ internal class PanoEngine(
         const val CHECK_AT = 8f
 
         /** A dot counts as pointed at within this many degrees. */
-        const val CATCH = 3f
+        const val CATCH = 4f
+
+        /** How long on a dot before less stillness is asked for, ms. */
+        const val PATIENCE_MS = 600L
 
         /** The phone has to rest on a dot this long. */
-        const val HOLD_MS = 350L
+        const val HOLD_MS = 250L
 
         /** How far a sweep may stray from its line, degrees either side. */
         const val SLACK = 9f

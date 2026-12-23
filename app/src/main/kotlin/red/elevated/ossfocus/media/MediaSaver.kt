@@ -136,7 +136,8 @@ class MediaSaver(private val ctx: Context, private val prefs: Prefs) {
     }
 
     /** Stores whatever [writer] produces; used for DNG. */
-    fun saveStream(displayName: String, mime: String, writer: (OutputStream) -> Unit): Uri? {
+    /** [attempt]: a first way of writing that has another one behind it; its failure is a warning, not an error. */
+    fun saveStream(displayName: String, mime: String, attempt: Boolean = false, writer: (OutputStream) -> Unit): Uri? {
         val p = create(displayName, mime, false) ?: return null
         val os = output(p) ?: run {
             discard(p)
@@ -149,7 +150,8 @@ class MediaSaver(private val ctx: Context, private val prefs: Prefs) {
             FLog.i(TAG, "Saved $displayName in ${SystemClock.elapsedRealtime() - t0} ms -> ${p.uri}")
             p.uri
         } catch (e: Throwable) {
-            FLog.e(TAG, "Write failed for $displayName after ${SystemClock.elapsedRealtime() - t0} ms", e)
+            if (attempt) FLog.w(TAG, "$displayName could not be written this way (${SystemClock.elapsedRealtime() - t0} ms): $e")
+            else FLog.e(TAG, "Write failed for $displayName after ${SystemClock.elapsedRealtime() - t0} ms", e)
             discard(p)
             null
         }
