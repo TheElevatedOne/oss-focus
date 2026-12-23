@@ -1,0 +1,21 @@
+{
+  "name": "Xiaomi 15T Pro (klimt)",
+  "match": {
+    "manufacturer": "xiaomi",
+    "device": "klimt"
+  },
+  "notes": "From the report of 2026-12-20 (Android 17, MT6991). Camera 0 is the logical back camera over 2 (main, 23 mm), 3 (ultra-wide, 15 mm) and 4 (tele, 114 mm) and switches lenses by zoom ratio 0.6-10; nothing needs overriding. Hidden camera 5 is a second logical camera with zoom up to 100x but without extensions; it is not used. The HAL lists no still size above 4096x3072 for any camera and no maximum-resolution stream map, so the 50 MP readout is not reachable and there is no Hi-Res mode. Vendor extensions on camera 0: AUTO, BOKEH, NIGHT. High speed video: 1080p at 240 fps, 2160p at 120 fps. 2026-12-22: sensors are OVX9100 (main, 50 MP), OV13B (ultra-wide), S5KJN5 (tele, 50 MP), but other apps get 4096x3072 at most: asked for 8192x6144 (JPEG or YUV, any camera id 0-5) the camera configures the session and then delivers 1920x1440; RAW at that size is rejected. No Hi-Res entry therefore. Constrained high speed works at 1080p 240/120 and 720p 120 (the recorder got frames in every attempt of 21:03).",
+  "slowMotion": "1920x1080@240",
+  "hideCameraIds": [
+    "5"
+  ],
+  "makerOnly": [
+    "50 MP photos: the camera hands other apps 12.6 MP at most (8192x6144 is accepted but filled with a 1920x1440 picture)",
+    "4K video at 60 fps: other apps get 60 fps only up to 1080p; 4K at 120 fps exists as slow motion"
+  ],
+  "sensor": {
+    "0": "8192x6144",
+    "2": "8192x6144",
+    "4": "8192x6144"
+  }
+}

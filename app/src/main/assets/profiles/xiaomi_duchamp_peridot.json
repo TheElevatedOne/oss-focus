@@ -1,0 +1,12 @@
+{
+  "name": "Poco X6 Pro / Poco F6 (duchamp, peridot, draft)",
+  "match": {
+    "manufacturer": "xiaomi",
+    "device": "duchamp|peridot"
+  },
+  "tested": false,
+  "notes": "Draft, written without a phone of this model: only who it is and what its data sheet says. Nothing here changes what the app does. Run Settings -> Fine-tune -> the active test and the feature hunt, share the report, and tools/profile-from-report makes the real profile from it.",
+  "makerOnly": [
+    "By the data sheet the main sensor has 64 MP (X6 Pro) or 50 MP (F6); whether other apps get more than the binned size is not known until a report of this model is in. The feature hunt tries the makers' own ways to it"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "Template (never matches; copy and fill in)",
+  "match": {},
+  "notes": "See docs/PROFILES.md",
+  "extraCameraIds": [],
+  "hideCameraIds": [],
+  "primaryBack": "",
+  "primaryFront": "",
+  "lensBase": {},
+  "highRes": {},
+  "disable": [],
+  "sessionTags": {},
+  "requestTags": {},
+  "makerOnly": [],
+  "sensor": {}
+}

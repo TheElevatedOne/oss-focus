@@ -1,0 +1,21 @@
+# Reference vendor camera apps (feature survey only) - never commit
+*.apk
+*.apkm
+*.aab
+
+# Gradle / build
+.gradle/
+build/
+**/build/
+**/.cxx/
+local.properties
+.kotlin/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Other makers' camera apps, unpacked for reference only
+ref/
+tools/apk-mine/jadx/

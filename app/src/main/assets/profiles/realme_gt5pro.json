@@ -1,0 +1,12 @@
+{
+  "name": "Realme GT 5 Pro (draft)",
+  "match": {
+    "manufacturer": "realme",
+    "model": "RMX3888"
+  },
+  "tested": false,
+  "notes": "Draft, written without a phone of this model: only who it is and what its data sheet says. Nothing here changes what the app does. Run Settings -> Fine-tune -> the active test and the feature hunt, share the report, and tools/profile-from-report makes the real profile from it.",
+  "makerOnly": [
+    "By the data sheet the main and the telephoto camera have 50 MP sensors; whether other apps get more than the binned size is not known until a report of this model is in"
+  ]
+}

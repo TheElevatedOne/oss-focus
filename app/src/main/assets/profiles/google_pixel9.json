@@ -1,0 +1,12 @@
+{
+  "name": "Google Pixel 9 / 9 Pro / 9 Pro XL (draft)",
+  "match": {
+    "manufacturer": "google",
+    "device": "tokay|caiman|komodo"
+  },
+  "tested": false,
+  "notes": "Draft, written without a phone of this model: only who it is and what its data sheet says. Nothing here changes what the app does. Run Settings -> Fine-tune -> the active test and the feature hunt, share the report, and tools/profile-from-report makes the real profile from it.",
+  "makerOnly": [
+    "By the data sheet the main sensor has 50 MP (8160x6144) and the ultra-wide 48 MP, the telephoto of the Pro models 48 MP; whether other apps get more than the binned size is not known until a report of this model is in"
+  ]
+}

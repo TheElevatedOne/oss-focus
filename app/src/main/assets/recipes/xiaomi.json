@@ -1,0 +1,200 @@
+{
+  "format": 1,
+  "maker": "Xiaomi",
+  "source": "Session type and keys of the 50 MP / 108 MP / 200 MP mode of the Xiaomi camera 6.7. Effects: the request keys its video blur and beauty set; the com.xiaomi.algo names are from a 15T Pro probe, their types are not known and are found by trying.",
+  "recipes": [
+    {
+      "id": "xiaomi-ultrapixel",
+      "kind": "still-size",
+      "title": "Full sensor photo in the session type of Xiaomi's full resolution mode",
+      "needs": {
+        "request": [
+          "xiaomi.remosaic.enabled"
+        ]
+      },
+      "sessionType": 33011,
+      "stillTags": [
+        {
+          "key": "xiaomi.remosaic.enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "key": "com.mediatek.control.capture.remosaicenable",
+          "type": "int[]",
+          "value": [
+            1
+          ]
+        }
+      ],
+      "still": {
+        "sizes": [
+          "array*2",
+          "array"
+        ]
+      }
+    },
+    {
+      "id": "xiaomi-remosaic",
+      "kind": "still-size",
+      "title": "Full sensor photo through Xiaomi's remosaic key in an ordinary session",
+      "needs": {
+        "request": [
+          "xiaomi.remosaic.enabled"
+        ]
+      },
+      "stillTags": [
+        {
+          "key": "xiaomi.remosaic.enabled",
+          "type": "bool",
+          "value": true
+        }
+      ],
+      "still": {
+        "sizes": [
+          "array*2",
+          "array"
+        ]
+      }
+    },
+    {
+      "id": "xiaomi-algo-video-blur",
+      "kind": "effect",
+      "slot": "blur",
+      "title": "Background blur in video, by the keys Xiaomi phones with a MediaTek chip list",
+      "needs": {
+        "request": [
+          "com.xiaomi.algo.videoBokehRearEnabled",
+          "com.xiaomi.algo.videoBokehRearParam"
+        ]
+      },
+      "modes": [
+        "video"
+      ],
+      "facing": "back",
+      "requestTags": [
+        {
+          "key": "com.xiaomi.algo.videoBokehRearEnabled",
+          "type": "auto",
+          "value": 1
+        }
+      ],
+      "level": {
+        "key": "com.xiaomi.algo.videoBokehRearParam",
+        "type": "auto",
+        "min": 0,
+        "max": 100
+      }
+    },
+    {
+      "id": "xiaomi-algo-video-blur-front",
+      "kind": "effect",
+      "slot": "blur",
+      "title": "Background blur in video on the front camera, by the keys Xiaomi phones with a MediaTek chip list",
+      "needs": {
+        "request": [
+          "com.xiaomi.algo.videoBokehFrontEnabled",
+          "com.xiaomi.algo.videoBokehFrontParam"
+        ]
+      },
+      "modes": [
+        "video"
+      ],
+      "facing": "front",
+      "requestTags": [
+        {
+          "key": "com.xiaomi.algo.videoBokehFrontEnabled",
+          "type": "auto",
+          "value": 1
+        }
+      ],
+      "level": {
+        "key": "com.xiaomi.algo.videoBokehFrontParam",
+        "type": "auto",
+        "min": 0,
+        "max": 100
+      }
+    },
+    {
+      "id": "xiaomi-video-blur",
+      "kind": "effect",
+      "slot": "blur",
+      "title": "Background blur in video, by the keys of Xiaomi's camera",
+      "needs": {
+        "request": [
+          "xiaomi.bokeh.enabled",
+          "xiaomi.videoBokehParam.back"
+        ]
+      },
+      "modes": [
+        "video"
+      ],
+      "facing": "back",
+      "requestTags": [
+        {
+          "key": "xiaomi.bokeh.enabled",
+          "type": "bool",
+          "value": true
+        }
+      ],
+      "level": {
+        "key": "xiaomi.videoBokehParam.back",
+        "type": "int",
+        "min": 0,
+        "max": 100
+      }
+    },
+    {
+      "id": "xiaomi-video-blur-front",
+      "kind": "effect",
+      "slot": "blur",
+      "title": "Background blur in video on the front camera, by the keys of Xiaomi's camera",
+      "needs": {
+        "request": [
+          "xiaomi.bokeh.enabled",
+          "xiaomi.videoBokehParam.front"
+        ]
+      },
+      "modes": [
+        "video"
+      ],
+      "facing": "front",
+      "requestTags": [
+        {
+          "key": "xiaomi.bokeh.enabled",
+          "type": "bool",
+          "value": true
+        }
+      ],
+      "level": {
+        "key": "xiaomi.videoBokehParam.front",
+        "type": "float",
+        "min": 0,
+        "max": 100
+      }
+    },
+    {
+      "id": "xiaomi-beauty",
+      "kind": "effect",
+      "slot": "beauty",
+      "title": "Skin smoothing, by the keys of Xiaomi's camera",
+      "needs": {
+        "request": [
+          "xiaomi.beauty.skinSmoothRatio"
+        ]
+      },
+      "modes": [
+        "photo",
+        "portrait",
+        "video"
+      ],
+      "requestTags": [],
+      "level": {
+        "key": "xiaomi.beauty.skinSmoothRatio",
+        "type": "int",
+        "min": 0,
+        "max": 100
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "maker": "MediaTek",
+  "source": "Keys and values as the Xiaomi camera 6.7 sets them on MediaTek phones; the frame rate table is the camera's own.",
+  "recipes": [
+    {
+      "id": "mtk-hfps",
+      "kind": "video-rate",
+      "title": "60 fps and more above 1080p in an ordinary recording",
+      "needs": {
+        "session": ["com.mediatek.streamingfeature.hfpsMode"],
+        "characteristics": ["com.mediatek.streamingfeature.availableHfpsMaxResolutions"]
+      },
+      "sessionTags": [
+        { "key": "com.mediatek.streamingfeature.hfpsMode", "type": "int", "value": 1 }
+      ],
+      "video": { "table": "com.mediatek.streamingfeature.availableHfpsMaxResolutions" }
+    },
+    {
+      "id": "mtk-remosaic",
+      "kind": "still-size",
+      "title": "Full sensor photo through the remosaic hint",
+      "needs": {
+        "request": ["com.mediatek.control.capture.remosaicenable"]
+      },
+      "stillTags": [
+        { "key": "com.mediatek.control.capture.remosaicenable", "type": "int[]", "value": [1] }
+      ],
+      "still": { "sizes": ["array*2", "array"] }
+    }
+  ]
+}

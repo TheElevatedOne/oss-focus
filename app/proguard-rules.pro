@@ -1,0 +1,2 @@
+-keep class red.elevated.ossfocus.proc.NativeProc { *; }
+-dontwarn com.google.zxing.**
