@@ -16,8 +16,8 @@ android {
         applicationId = "red.elevated.ossfocus"
         minSdk = 26 // Android 8.0
         targetSdk = sdk
-        versionCode = 2 // major * 10000 + minor * 100 + patch
-        versionName = "0.0.2-alpha"
+        versionCode = 3 // major * 10000 + minor * 100 + patch
+        versionName = "0.0.3-alpha"
 
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild {

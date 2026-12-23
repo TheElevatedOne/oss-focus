@@ -399,6 +399,21 @@ internal object Sizes {
         fps in TRY_RATES && !ctx.safe && !fpsOk(c, size, fps) && ctx.rateTrial(c, size, fps) == 0 &&
             (fps <= 60 || size.area() <= 3840L * 2160) && (ctx.encoders.hevc(size, fps) || (fps <= 60 && size.area() <= 1920L * 1080))
 
+    /**
+     * The exposure's frame rate range for [fps]. [fixed]: no room below it. [unlisted]: the rate may be one the
+     * camera does not list (found by the feature hunt, or on trial): then it is asked for exactly, as the hunt
+     * does. Picking the nearest listed range instead would quietly make 120 fps into 60.
+     */
+    fun aeRange(ranges: List<Range<Int>>, fps: Int, fixed: Boolean, unlisted: Boolean): Range<Int>? {
+        if (ranges.isEmpty()) return null
+        val scale = if (ranges.any { it.upper > 1000 }) 1000 else 1 // some legacy HALs report fps * 1000
+        val want = fps * scale
+        val exact = ranges.filter { it.upper == want }
+        if (exact.isNotEmpty()) return if (fixed) exact.maxBy { it.lower } else exact.minBy { it.lower }
+        if (unlisted && fps > 30) return Range(want, want)
+        return ranges.filter { it.upper <= want }.maxByOrNull { it.upper * 1000 + it.lower }
+    }
+
     fun rateKey(c: CamCaps, size: Size, fps: Int): String = "rate:${c.id}:${size.width}x${size.height}@$fps"
 
     private fun hevc(ctx: PlanCtx, size: Size, fps: Int): Boolean = when (ctx.prefs[P.videoCodec]) {
@@ -554,6 +569,8 @@ internal object Sizes {
         val ordered = all.filter { "${it.first.width}x${it.first.height}@${it.second}" == choice } +
             all.filterNot { "${it.first.width}x${it.first.height}@${it.second}" == choice }
         return ordered.map { (size, rate, _) ->
+            // The recorder stretches time by the rate asked for, whatever arrives: 60 frames a second under the
+            // name of 240 would play at 7. The file is put right afterwards by what really arrived (media/Retime).
             val playback = if (prefs[P.slowmoPlayback]) 30 else rate
             Plan(
                 "slowmo-${size.height}p$rate", size, highSpeed = true, hsFixed = true,
@@ -721,7 +738,8 @@ internal object Sizes {
             val list = yuv.withRatio(ratio).ifEmpty { yuv.closestRatio(ratio) }
             // A panorama is stitched from many frames: moderate size ones, so it keeps up with the sweep.
             val ys = if (mode == Mode.PANORAMA) {
-                list.firstOrNull { it.width <= 1600 && it.height <= 1200 } ?: list.lastOrNull()
+                val most = ctx.panoFrame
+                list.firstOrNull { it.width <= most.width && it.height <= most.height } ?: list.lastOrNull()
             } else {
                 list.firstOrNull { it.area() <= minOf(STACK_MAX_AREA, st.size.area()) } ?: list.lastOrNull()
             }

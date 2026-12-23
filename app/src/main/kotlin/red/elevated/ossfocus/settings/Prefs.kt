@@ -220,6 +220,12 @@ object P {
     /** For trying out what the app does in the dark (Night coming on in Photo) while it is light. */
     val pretendDark = BoolPref("ft_pretend_dark", false)
 
+    /** How far the zoom goes: camera (its own range), lens (the longest lens on its own), or a factor the app enlarges up to. */
+    val zoomReach = StrPref("zoom_reach", "100")
+
+    /** For trying out the slowing down of a recording where the camera has no high speed mode: any video, at half its pace. */
+    val pretendSlow = BoolPref("ft_pretend_slow", false)
+
     /** A maker's effect by its place among the controls ("blur", "beauty"): 0 = off, else its strength up to 100. */
     fun effect(slot: String) = IntPref("effect.$slot", 0)
 

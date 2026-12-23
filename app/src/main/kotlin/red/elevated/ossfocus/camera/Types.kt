@@ -42,6 +42,13 @@ enum class PanoType(val id: String, val label: String, val short: String) {
 /** A place to point the camera at, in the upright viewfinder (0..1 from its left and top; outside it when not in view). */
 class PanoDot(val x: Float, val y: Float, val inView: Boolean, val next: Boolean)
 
+/**
+ * A frame of a panorama as it hangs in space: its small picture, and where its four corners fall in the upright
+ * viewfinder now (x, y pairs, 0..1 across what the camera sees; the picture's own corners in the order top left,
+ * top right, bottom right, bottom left).
+ */
+class PanoShot(val picture: android.graphics.Bitmap, val corners: FloatArray)
+
 /** What the panorama overlay shows while one is being taken. */
 class PanoGuide(
     val type: PanoType,
@@ -63,6 +70,8 @@ class PanoGuide(
     val total: Int = 0,
     /** What has been put together so far, small. */
     val strip: android.graphics.Bitmap? = null,
+    /** The frames taken so far that are in front of the camera now (the kinds taken frame by frame). */
+    val shots: List<PanoShot> = emptyList(),
     val note: String? = null,
 )
 
@@ -198,6 +207,10 @@ data class CamState(
     /** Video sizes ("WxH") and frame rates the current camera records at, for the quick chips. */
     val videoSizes: List<String> = emptyList(),
     val videoSize: String = "",
+    /** The zoom up to which the camera in use makes the picture itself; past it the app enlarges what it gets. 0: never. */
+    val deviceTop: Float = 0f,
+    /** Slow motion while it records: the frames a second that really arrive; 0 before that is known. */
+    val slowFps: Float = 0f,
     val videoRates: List<Int> = emptyList(),
     /** Those of [videoRates] the camera does not list and this phone has not shown yet: picking one is a trial. */
     val videoTrials: List<Int> = emptyList(),
@@ -330,6 +343,9 @@ data class CamState(
      * not another mode: the mode bar and the top bar stay as they were.
      */
     val tab: Mode get() = if (nightAuto && mode == Mode.NIGHT) Mode.PHOTO else mode
+
+    /** What the app enlarges the camera's picture by at this zoom; 1 inside the camera's own range. */
+    val enlarge: Float get() = ZoomReach.enlarge(zoom, deviceTop)
 }
 
 /** Per-frame numbers for the Pro panel and the debug overlay. */

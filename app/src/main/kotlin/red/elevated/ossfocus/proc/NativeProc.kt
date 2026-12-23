@@ -132,6 +132,22 @@ object NativeProc {
     @JvmStatic
     external fun panoFree(handle: Long)
 
+    /**
+     * Puts all frames the canvas has kept together at once (panostitch.inc): points matched between every pair of
+     * overlapping frames, all directions, the focal length and the lens' bend solved together, brightness evened
+     * out, the joins put where frames differ least, mixed in five bands. On a canvas [scale] times the size.
+     * 0 when done. [info] (16): frames, pairs matched, points, how far apart they looked before and after (frame
+     * pixels), focal length as a share of what was told, the lens' bend, the canvas' width, height, scale and
+     * middle (x, y), the brightness step between overlapping frames before and after.
+     */
+    external fun panoCompose(handle: Long, scale: Float, info: FloatArray): Int
+
+    /** [panoBounds] for the composed picture. */
+    external fun panoComposeBounds(handle: Long, inner: Boolean, box: IntArray): Int
+
+    /** The composed picture from ([x0], [y0]) on into [bitmap]. */
+    external fun panoComposeFinish(handle: Long, bitmap: android.graphics.Bitmap, x0: Int, y0: Int): Int
+
     /** The brightness plane of a frame at an eighth of its size into [out] ((w / 8) * (h / 8) bytes), for [panoShift]. */
     @JvmStatic
     external fun panoSmall(y: ByteBuffer, yStride: Int, w: Int, h: Int, out: ByteBuffer): Int

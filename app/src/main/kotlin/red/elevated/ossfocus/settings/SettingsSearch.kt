@@ -26,6 +26,7 @@ object SettingsSearch {
         "Storage folder" to "save path directory dcim",
         "Volume keys" to "buttons",
         "Zoom control" to "slider wheel",
+        "Zoom reach" to "maximum 50x 100x 200x digital far telephoto",
         "Stabilisation" to "stabilization eis ois steady shake",
         "Codec" to "h264 h265 hevc avc",
         "Watermark" to "stamp date time text",

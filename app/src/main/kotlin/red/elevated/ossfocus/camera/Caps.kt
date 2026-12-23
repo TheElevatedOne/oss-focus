@@ -93,6 +93,9 @@ interface PlanCtx {
      */
     fun rateRecipe(c: CamCaps, size: Size, fps: Int): red.elevated.ossfocus.profile.Recipe? = null
 
+    /** The largest frame a panorama is made of: larger ones where the frames are kept and put together at the end. */
+    val panoFrame: Size get() = Size(1600, 1200)
+
     val prefs: PrefSource
     val profile: DeviceProfile?
     val mode: Mode

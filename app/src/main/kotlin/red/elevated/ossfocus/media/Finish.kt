@@ -121,7 +121,7 @@ object Finish {
      */
     fun apply(
         jpeg: ByteArray, rotation: Int?, mirror: Boolean, look: FloatArray?, watermark: String, info: Info?, quality: Int,
-        document: String? = null, tilt: TiltShift.Spec? = null,
+        document: String? = null, tilt: TiltShift.Spec? = null, enlarge: Float = 1f,
     ): ByteArray? {
         val t0 = System.nanoTime()
         var out: Bitmap? = null
@@ -137,7 +137,7 @@ object Finish {
                 }
                 if (info == null) meta = infoFromExif(e)
             }
-            val src = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+            val src = enlarged(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null, enlarge, true)
             val done = draw(src, true, rot, flip, look, watermark, meta, document, tilt)
             out = done
             val bos = ByteArrayOutputStream(jpeg.size)
@@ -156,14 +156,33 @@ object Finish {
      * The same on pixels the app holds itself, upright already (a photo that is kept without compression): the
      * finished picture, or null when it could not be drawn. [src] stays the caller's either way.
      */
-    fun onPixels(src: Bitmap, look: FloatArray?, watermark: String, info: Info?, document: String? = null, tilt: TiltShift.Spec? = null): Bitmap? = try {
+    fun onPixels(
+        src: Bitmap, look: FloatArray?, watermark: String, info: Info?, document: String? = null, tilt: TiltShift.Spec? = null, enlarge: Float = 1f,
+    ): Bitmap? = try {
         val t0 = System.nanoTime()
-        draw(src, false, 0, false, look, watermark, info, document, tilt).also {
+        val from = enlarged(src, enlarge, false)
+        draw(from, from !== src, 0, false, look, watermark, info, document, tilt).also {
             FLog.d(TAG, "Finished ${it.width}x${it.height} on the pixels themselves (look ${look != null}, watermark $watermark, tilt-shift ${tilt != null}, page ${document != null}) in ${(System.nanoTime() - t0) / 1_000_000} ms")
         }
     } catch (t: Throwable) {
         FLog.w(TAG, "Look / watermark could not be applied, keeping the picture as it is: $t")
         null
+    }
+
+    /**
+     * Zoom past what the camera reaches: the middle of the picture, one [by]th of its width and height, brought
+     * back to the picture's size. [own]: [src] is this function's to recycle once it has been replaced.
+     */
+    fun enlarged(src: Bitmap, by: Float, own: Boolean): Bitmap {
+        if (by <= 1.01f) return src
+        val w = (src.width / by).toInt().coerceAtLeast(8)
+        val h = (src.height / by).toInt().coerceAtLeast(8)
+        val t0 = System.nanoTime()
+        val m = Matrix().apply { setScale(src.width.toFloat() / w, src.height.toFloat() / h) }
+        val out = Bitmap.createBitmap(src, (src.width - w) / 2, (src.height - h) / 2, w, h, m, true)
+        FLog.d(TAG, "Enlarged ${"%.2f".format(by)} times: the middle ${w}x$h of ${src.width}x${src.height} in ${(System.nanoTime() - t0) / 1_000_000} ms")
+        if (own && out !== src) src.recycle()
+        return out
     }
 
     /** The drawing itself; the result is the caller's. [own]: the source is this function's to recycle, as early as it can. */

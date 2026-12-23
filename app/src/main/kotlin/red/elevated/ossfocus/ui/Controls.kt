@@ -330,7 +330,7 @@ private fun zoomMarks(stops: List<LensStop>, lo: Float, hi: Float): List<ZoomMar
     for (s in stops) if (s.zoom >= lo * 0.995f && s.zoom <= hi * 1.005f) all += ZoomMark(s.zoom.coerceIn(lo, hi), s.label, 0)
     all += ZoomMark(lo, zoomValue(lo), 0)
     all += ZoomMark(hi, zoomValue(hi), 0)
-    for (v in floatArrayOf(1f, 2f, 5f, 10f, 20f, 50f, 100f)) if (v > lo && v < hi) all += ZoomMark(v, zoomValue(v), 1)
+    for (v in floatArrayOf(1f, 2f, 5f, 10f, 20f, 50f, 100f, 200f)) if (v > lo && v < hi) all += ZoomMark(v, zoomValue(v), 1)
     // The same value twice: the first one stays (a lens before an end before a round value).
     val out = ArrayList<ZoomMark>()
     for (m in all) if (out.none { abs(ln(m.zoom / it.zoom)) < 0.01f }) out += m

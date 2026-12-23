@@ -230,6 +230,35 @@ internal object PanoMath {
         return floatArrayOf(if (front) 1f - nx else nx, ny)
     }
 
+    /**
+     * The share of the viewfinder's width and height the live picture takes while a panorama is taken frame by
+     * frame: the rest is the space the frames hang in.
+     */
+    const val SPACE_VIEW = 0.5f
+
+    /**
+     * Where the corners of a frame taken earlier fall in the upright viewfinder now: x, y pairs for the frame's
+     * top left, top right, bottom right and bottom left as the sensor delivered it. [shot] and [now]: the camera
+     * then and now (camera axes to the panorama's). Null when any of it lies behind the camera or far off to the side.
+     */
+    fun shotCorners(shot: FloatArray, now: FloatArray, f: Float, w: Int, h: Int, sensorOrientation: Int, front: Boolean): FloatArray? {
+        val back = mul(transpose(now), shot)
+        val out = FloatArray(8)
+        val hx = w / 2f / f
+        val hy = h / 2f / f
+        val sx = floatArrayOf(-hx, hx, hx, -hx)
+        val sy = floatArrayOf(-hy, -hy, hy, hy)
+        for (i in 0 until 4) {
+            val d = apply(back, floatArrayOf(sx[i], sy[i], 1f))
+            // Near the edge of what a flat view can show the corner runs off to infinity.
+            if (d[2] <= 0.2f * sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])) return null
+            val v = toView(d, f, w, h, sensorOrientation, front)
+            out[i * 2] = v[0]
+            out[i * 2 + 1] = v[1]
+        }
+        return out
+    }
+
     /** The side of the upright viewfinder a movement in the camera's picture ([dx] right, [dy] down) goes to: 0 up, 1 right, 2 down, 3 left. */
     fun viewSide(dx: Float, dy: Float, sensorOrientation: Int, front: Boolean): Int {
         var vx: Float

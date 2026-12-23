@@ -19,6 +19,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
@@ -436,8 +437,8 @@ internal class PanoEngine(
     // -----------------------------------------------------------------------------------------------------
 
     private fun begin(proj: Int, wrap: Boolean, keep: Int): Boolean {
-        // A whole sphere keeps its frames to the end, to be laid once more with the focal length all of them agree on.
-        handle = NativeProc.panoBegin(proj, canvasW, canvasH, canvasF, cx, cy, wrap, keep, lens, type == PanoType.SPHERE)
+        // What is taken frame by frame keeps its frames to the end, when all of them are put together at once.
+        handle = NativeProc.panoBegin(proj, canvasW, canvasH, canvasF, cx, cy, wrap, keep, lens, type != PanoType.SWEEP)
         if (handle == 0L) {
             FLog.e(TAG, "${type.label}: no canvas of ${canvasW}x$canvasH")
             failed = "Not enough memory for this panorama"
@@ -453,7 +454,49 @@ internal class PanoEngine(
 
     private fun lay(img: Image, q: FloatArray) {
         val p = img.planes
+        val before = frames
         lay(p[0].buffer, p[0].rowStride, p[1].buffer, p[2].buffer, p[1].rowStride, p[1].pixelStride, q)
+        if (frames > before && type != PanoType.SWEEP) {
+            runCatching { shots += Taken(picture(img), q.copyOf()) }.onFailure { FLog.w(TAG, "${type.label}: no small picture of frame $frames: $it") }
+        }
+    }
+
+    /** A frame that was taken: its small picture and the camera as it stood. */
+    private class Taken(val picture: Bitmap, val q: FloatArray)
+
+    private val shots = ArrayList<Taken>()
+
+    /** The frame at about 280 pixels across, in colour, as the sensor delivered it. */
+    private fun picture(img: Image): Bitmap {
+        val step = max(1, w / 280)
+        val ow = w / step
+        val oh = h / step
+        val yp = img.planes[0]
+        val up = img.planes[1]
+        val vp = img.planes[2]
+        val yb = yp.buffer
+        val ub = up.buffer
+        val vb = vp.buffer
+        val px = IntArray(ow * oh)
+        val ulim = ub.limit() - 1
+        val vlim = vb.limit() - 1
+        for (j in 0 until oh) {
+            val row = j * step
+            val yrow = row * yp.rowStride
+            val crow = (row / 2) * up.rowStride
+            for (i in 0 until ow) {
+                val col = i * step
+                val y = (yb.get(yrow + col).toInt() and 0xff).toFloat()
+                val ci = crow + (col / 2) * up.pixelStride
+                val u = (ub.get(min(ci, ulim)).toInt() and 0xff) - 128
+                val v = (vb.get(min(ci, vlim)).toInt() and 0xff) - 128
+                val r = (y + 1.402f * v).toInt().coerceIn(0, 255)
+                val g = (y - 0.344f * u - 0.714f * v).toInt().coerceIn(0, 255)
+                val b = (y + 1.772f * u).toInt().coerceIn(0, 255)
+                px[j * ow + i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return Bitmap.createBitmap(px, ow, oh, Bitmap.Config.ARGB_8888)
     }
 
     private fun lay(y: ByteBuffer, yStride: Int, u: ByteBuffer, v: ByteBuffer, uvStride: Int, uvPixel: Int, q: FloatArray) {
@@ -559,9 +602,12 @@ internal class PanoEngine(
         }
         val across = if (sensorOrientation % 180 == 90) h else w
         val still = speed <= (if (aimOn >= 0 && limitNow > 0f) limitNow else stillBelow(exposureNs))
+        // The frames taken hang where they were shot: those in front of the camera, with their corners as seen from here.
+        val hung = ArrayList<PanoShot>(shots.size)
+        for (s in shots) PanoMath.shotCorners(s.q, q, f, w, h, sensorOrientation, front)?.let { hung += PanoShot(s.picture, it) }
         guide = PanoGuide(
             type, running = true,
-            dots = out,
+            dots = out, shots = hung,
             ring = (tan(CATCH * PanoMath.DEG) * f / across).coerceIn(0.03f, 0.12f),
             hold = if (holdOn >= 0) ((SystemClock.elapsedRealtime() - holdSince).toFloat() / HOLD_MS).coerceIn(0f, 1f) else 0f,
             done = frames, total = targets.size, strip = thumb,
@@ -583,7 +629,48 @@ internal class PanoEngine(
     @Synchronized
     fun result(): Result? {
         if (handle == 0L || frames == 0) return null
-        if (type == PanoType.SPHERE) {
+        // Taken frame by frame, the frames are all still there: they are put together at once, which is far
+        // better than the canvas they were laid on one by one. That canvas stays as the way out.
+        var oW = canvasW
+        var oH = canvasH
+        var oF = canvasF
+        var oCx = cx
+        var oCy = cy
+        var composed = false
+        if (type != PanoType.SWEEP && frames >= 2) {
+            val began = SystemClock.elapsedRealtime()
+            val info = FloatArray(16)
+            // As fine as the frames are, as far as memory goes.
+            val scale = min(f * lens / canvasF, sqrt(0.72f * maxRound * maxRound / (canvasW.toFloat() * canvasH))).coerceIn(1f, 1.6f)
+            val rc = try {
+                NativeProc.panoCompose(handle, scale, info)
+            } catch (t: Throwable) {
+                FLog.w(TAG, "${type.label}: putting the frames together failed: $t")
+                -9
+            }
+            if (rc == 0) {
+                composed = true
+                oW = info[7].toInt()
+                oH = info[8].toInt()
+                oF = info[9]
+                oCx = info[10]
+                oCy = info[11]
+                FLog.i(
+                    TAG,
+                    "${type.label}: $frames frames put together at once in ${SystemClock.elapsedRealtime() - began} ms on ${oW}x$oH: ${info[1].toInt()} pairs of frames, " +
+                        "${info[2].toInt()} points, ${"%.2f".format(info[3])} px apart before and ${"%.2f".format(info[4])} after, focal length ${"%.4f".format(info[5])} of the camera's, " +
+                        "lens bend ${"%.4f".format(info[6])}, brightness steps ${"%.1f".format(info[12])} to ${"%.1f".format(info[13])}",
+                )
+                // A ring that closes pins the focal length down; a patch of frames does not.
+                if (type == PanoType.SPHERE && info[2] >= 200f && frames >= 6) {
+                    lens = info[5]
+                    lensMeasured = max(lensMeasured, frames - 1)
+                }
+            } else {
+                FLog.w(TAG, "${type.label}: the frames could not be put together at once ($rc): the canvas laid frame by frame is used")
+            }
+        }
+        if (!composed && type == PanoType.SPHERE) {
             val began = SystemClock.elapsedRealtime()
             val settled = NativeProc.panoSettle(handle)
             if (settled > 0f) {
@@ -598,18 +685,18 @@ internal class PanoEngine(
             whole -> {
                 box[0] = 0
                 box[1] = 0
-                box[2] = canvasW - 1
-                box[3] = canvasH - 1
+                box[2] = oW - 1
+                box[3] = oH - 1
             }
             type == PanoType.FISHEYE -> {
                 // The round picture itself, whatever of it has been taken.
-                val radius = (2 * canvasF * tan(reach / 2 * PanoMath.DEG)).toInt()
-                box[0] = (cx - radius).toInt().coerceAtLeast(0)
-                box[1] = (cy - radius).toInt().coerceAtLeast(0)
-                box[2] = (cx + radius).toInt().coerceAtMost(canvasW - 1)
-                box[3] = (cy + radius).toInt().coerceAtMost(canvasH - 1)
+                val radius = (2 * oF * tan(reach / 2 * PanoMath.DEG)).toInt()
+                box[0] = (oCx - radius).toInt().coerceAtLeast(0)
+                box[1] = (oCy - radius).toInt().coerceAtLeast(0)
+                box[2] = (oCx + radius).toInt().coerceAtMost(oW - 1)
+                box[3] = (oCy + radius).toInt().coerceAtMost(oH - 1)
             }
-            NativeProc.panoBounds(handle, true, box) != 1 -> return null
+            (if (composed) NativeProc.panoComposeBounds(handle, true, box) else NativeProc.panoBounds(handle, true, box)) != 1 -> return null
         }
         var bw = box[2] - box[0] + 1
         var bh = box[3] - box[1] + 1
@@ -627,7 +714,7 @@ internal class PanoEngine(
             FLog.e(TAG, "${type.label}: no memory for ${bw}x$bh")
             return null
         }
-        val rc = NativeProc.panoFinish(handle, bmp, box[0], box[1], turn)
+        val rc = if (composed) NativeProc.panoComposeFinish(handle, bmp, box[0], box[1]) else NativeProc.panoFinish(handle, bmp, box[0], box[1], turn)
         if (rc != 0) {
             FLog.e(TAG, "${type.label}: panoFinish returned $rc")
             bmp.recycle()
@@ -635,12 +722,12 @@ internal class PanoEngine(
         }
         var xmp: String? = null
         when (type) {
-            PanoType.SPHERE -> xmp = gpano(canvasW, canvasH, bw, bh, box[0], box[1], frames)
+            PanoType.SPHERE -> xmp = gpano(oW, oH, bw, bh, box[0], box[1], frames)
             PanoType.SWEEP -> if (!quarter) {
                 // A level strip is a band out of a whole sphere: say where, so viewers can wrap it round.
-                val fullW = canvasW
-                val fullH = canvasW / 2
-                val top = if (turn == 0) fullH / 2f - cy + box[1] else fullH / 2f + cy - (box[1] + bh - 1)
+                val fullW = oW
+                val fullH = oW / 2
+                val top = if (turn == 0) fullH / 2f - oCy + box[1] else fullH / 2f + oCy - (box[1] + bh - 1)
                 if (top >= 0 && top + bh <= fullH) xmp = gpano(fullW, fullH, bw, bh, (fullW - bw) / 2, top.roundToInt(), frames)
             }
             PanoType.FISHEYE -> {
@@ -649,13 +736,13 @@ internal class PanoEngine(
                 val path = Path()
                 path.fillType = Path.FillType.EVEN_ODD
                 path.addRect(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat(), Path.Direction.CW)
-                path.addCircle(cx - box[0], cy - box[1], 2 * canvasF * tan(reach / 2 * PanoMath.DEG), Path.Direction.CW)
+                path.addCircle(oCx - box[0], oCy - box[1], 2 * oF * tan(reach / 2 * PanoMath.DEG), Path.Direction.CW)
                 c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK })
             }
             else -> {}
         }
         val what = when (type) {
-            PanoType.SWEEP -> "Panorama, $frames frames over ${(lonLaid - lon0 + alongPx / canvasF / PanoMath.DEG).roundToInt()} degrees"
+            PanoType.SWEEP -> "Panorama, $frames frames over ${(lonLaid - lon0 + alongPx / oF / PanoMath.DEG).roundToInt()} degrees"
             PanoType.SPHERE -> if (whole) "Photo Sphere, $frames frames" else "Photo Sphere, $frames of ${targets.size} frames"
             PanoType.WIDE -> "Wide angle, $frames frames"
             PanoType.FISHEYE -> "Fisheye, $frames frames"
@@ -668,6 +755,7 @@ internal class PanoEngine(
         if (handle != 0L) NativeProc.panoFree(handle)
         handle = 0L
         thumb = null
+        shots.clear()
     }
 
     companion object {

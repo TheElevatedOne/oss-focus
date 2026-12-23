@@ -46,6 +46,11 @@ import red.elevated.ossfocus.camera.CameraController
 import red.elevated.ossfocus.camera.PanoGuide
 import red.elevated.ossfocus.camera.PanoType
 import kotlin.math.sqrt
+import androidx.compose.runtime.remember
+import red.elevated.ossfocus.camera.PanoMath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import red.elevated.ossfocus.camera.PanoDot
 
 /** What lies over the viewfinder in Panorama: the growing strip of a sweep, or the dots to point at for the other kinds. */
 @Composable
@@ -54,6 +59,37 @@ fun PanoOverlay(st: CamState, cam: CameraController, modifier: Modifier = Modifi
     val guide by cam.panoGuide.collectAsState()
     val type = guide?.type ?: st.panoType
     if (type == PanoType.SWEEP) PanoBand(st, guide, modifier) else PanoDots(guide, modifier)
+}
+
+/**
+ * The frames of a panorama taken frame by frame, hanging in the dark where they were shot. Drawn under the live
+ * picture, which sits in the middle at [PanoMath.SPACE_VIEW] of the size.
+ */
+@Composable
+fun PanoShots(cam: CameraController, modifier: Modifier = Modifier) {
+    val guide by cam.panoGuide.collectAsState()
+    val shots = guide?.shots.orEmpty()
+    val matrix = remember { android.graphics.Matrix() }
+    val paint = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val src = remember { FloatArray(8) }
+    val dst = remember { FloatArray(8) }
+    Canvas(modifier.fillMaxSize()) {
+        val s = PanoMath.SPACE_VIEW
+        drawIntoCanvas { canvas ->
+            for (shot in shots) {
+                val b = shot.picture
+                if (b.isRecycled) continue
+                val bw = b.width.toFloat()
+                val bh = b.height.toFloat()
+                src[0] = 0f; src[1] = 0f; src[2] = bw; src[3] = 0f; src[4] = bw; src[5] = bh; src[6] = 0f; src[7] = bh
+                for (i in 0 until 4) {
+                    dst[i * 2] = (0.5f + (shot.corners[i * 2] - 0.5f) * s) * size.width
+                    dst[i * 2 + 1] = (0.5f + (shot.corners[i * 2 + 1] - 0.5f) * s) * size.height
+                }
+                if (matrix.setPolyToPoly(src, 0, dst, 0, 4)) canvas.nativeCanvas.drawBitmap(b, matrix, paint)
+            }
+        }
+    }
 }
 
 /** The line under the viewfinder that says what to do next. */
@@ -183,7 +219,14 @@ private fun PanoDots(guide: PanoGuide?, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
             val c = Offset(size.width / 2, size.height / 2)
-            val ring = (guide?.ring ?: 0.06f) * size.width
+            // The live picture takes the middle; everything said in its terms is drawn that much smaller.
+            val s = PanoMath.SPACE_VIEW
+            val ring = (guide?.ring ?: 0.06f) * size.width * s
+            val live = Size(size.width * s, size.height * s)
+            drawRoundRect(
+                Vf.content.copy(alpha = 0.8f), topLeft = Offset(c.x - live.width / 2, c.y - live.height / 2), size = live,
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()), style = Stroke(1.5.dp.toPx()),
+            )
             drawCircle(Color.Black.copy(alpha = 0.35f), ring, c, style = Stroke(4.dp.toPx()))
             drawCircle(Vf.content, ring, c, style = Stroke(2.dp.toPx()))
             if (guide == null) return@Canvas
@@ -193,8 +236,9 @@ private fun PanoDots(guide: PanoGuide?, modifier: Modifier = Modifier) {
                     style = Stroke(4.dp.toPx(), cap = StrokeCap.Round),
                 )
             }
-            val r = ring * 0.6f
-            for (d in guide.dots) {
+            val r = (ring * 0.6f).coerceAtLeast(5.dp.toPx())
+            for (d0 in guide.dots) {
+                val d = PanoDot(0.5f + (d0.x - 0.5f) * s, 0.5f + (d0.y - 0.5f) * s, d0.x.isFinite() && kotlin.math.abs(d0.x) < 20f && (0.5f + (d0.x - 0.5f) * s) in 0f..1f && (0.5f + (d0.y - 0.5f) * s) in 0f..1f, d0.next)
                 if (d.inView) {
                     val p = Offset(d.x * size.width, d.y * size.height)
                     val rr = if (d.next) r else r * 0.7f
@@ -228,15 +272,9 @@ private fun PanoDots(guide: PanoGuide?, modifier: Modifier = Modifier) {
         }
         // What has been put together so far, small, with the count.
         val g = guide
-        val strip = g?.strip
-        if (g != null && g.running && strip != null) {
+        if (g != null && g.running) {
+            // The frames themselves hang in the space around: only the count is said here.
             Column(Modifier.align(Alignment.TopCenter).padding(top = 46.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Image(
-                    strip.asImageBitmap(), null,
-                    Modifier.width(if (g.type == PanoType.SPHERE) 150.dp else 96.dp).aspectRatio(strip.width.toFloat() / strip.height)
-                        .clip(RoundedCornerShape(8.dp)).background(Vf.chip),
-                    contentScale = ContentScale.FillBounds,
-                )
                 if (g.total > 0) {
                     Text(
                         "${g.done} / ${g.total}", color = Vf.content, fontSize = 12.sp, fontWeight = FontWeight.Medium,

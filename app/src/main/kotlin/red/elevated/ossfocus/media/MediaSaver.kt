@@ -102,6 +102,11 @@ class MediaSaver(private val ctx: Context, private val prefs: Prefs) {
         null
     }
 
+    /** Takes a finished entry away again (a recording that was written anew under another entry). */
+    fun delete(uri: Uri) {
+        runCatching { resolver.delete(uri, null, null) }.onFailure { FLog.w(TAG, "Could not remove $uri: $it") }
+    }
+
     fun publish(p: PendingMedia) {
         if (Build.VERSION.SDK_INT >= 29) {
             runCatching {

@@ -185,6 +185,7 @@ fun FineTuneScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, 
             )
             Toggle(prefs, P.debugOverlay, "Live numbers in the viewfinder", "Camera id, active lens, ISO, shutter, focus, fps, 3A states", enabled = !compat)
             Toggle(prefs, P.verboseLog, "Verbose log", "Adds every capture result with its vendor tags and four viewfinder results a second")
+            Toggle(prefs, P.pretendSlow, "Slow motion from any video", "Slow-mo is offered on every camera and plays what it records at half its pace: for trying out how a recording is slowed down")
             Toggle(prefs, P.pretendDark, "Pretend it is dark", "Photo behaves as in a dark room (Night comes on by itself), for trying that out in daylight. Switch it off again afterwards")
 
             Section("Report")

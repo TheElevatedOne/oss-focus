@@ -50,6 +50,9 @@ static float lumaOf(const float d[3]) {
     return 128 + 34 * wavesAt(waves, d);
 }
 
+// The lens bends the picture: a point r focal lengths from the middle looks along r * (1 + bend * r * r).
+static float bend = 0;
+
 struct Shot {
     int w, h;
     std::vector<uint8_t> y, u, v;
@@ -64,7 +67,10 @@ static Shot shoot(const Mat3 &q, int w, int h, float f, float gain, float noise)
     parallelRows(h, [&](int a, int b) {
         for (int j = a; j < b; j++) {
             for (int i = 0; i < w; i++) {
-                const float dc[3] = {(i - (w - 1) * 0.5f) / f, (j - (h - 1) * 0.5f) / f, 1};
+                float dc[3] = {(i - (w - 1) * 0.5f) / f, (j - (h - 1) * 0.5f) / f, 1};
+                const float bent = 1 + bend * (dc[0] * dc[0] + dc[1] * dc[1]);
+                dc[0] *= bent;
+                dc[1] *= bent;
                 float d[3];
                 apply(q, dc, d);
                 const float val = lumaOf(d) * gain + grain[(size_t) j * w + i];
@@ -152,6 +158,49 @@ static Outcome run(Pano *p, const std::vector<View> &views, int w, int h, float 
     o.worst = n ? (double) bad / n : 1;
     o.covered = all ? (double) n / all : 0;
     return o;
+}
+
+// The picture put together from all frames at once, measured against the world. The frames differ in brightness,
+// so the finished picture may be a little lighter or darker as a whole: that is taken out before comparing.
+struct Seen {
+    double err = 0, worst = 0, level = 1;
+    long black = 0;
+    std::vector<uint8_t> out;
+};
+
+static Seen seen(const Pano &p, const int cb[4]) {
+    const Composed &c = *(const Composed *) p.comp;
+    const int ow = cb[2] - cb[0] + 1, oh = cb[3] - cb[1] + 1;
+    Seen m;
+    m.out.resize((size_t) ow * oh * 4);
+    if (composeFinish(p, m.out.data(), ow * 4, ow, oh, cb[0], cb[1]) != 0) {
+        std::printf("  the composed picture was not drawn\n");
+        std::exit(1);
+    }
+    double ref = 0, got = 0;
+    std::vector<float> want, have;
+    for (int j = 0; j < oh; j += 2) {
+        for (int i = 0; i < ow; i += 2) {
+            float d[3];
+            if (!unproject(c.geo, (float) (cb[0] + i), (float) (cb[1] + j), d)) continue;
+            const uint8_t *px = &m.out[((size_t) j * ow + i) * 4];
+            if (px[0] == 0 && px[1] == 0 && px[2] == 0) m.black++;
+            want.push_back(lumaOf(d));
+            have.push_back(0.299f * px[0] + 0.587f * px[1] + 0.114f * px[2]);
+            ref += want.back();
+            got += have.back();
+        }
+    }
+    m.level = got / ref;
+    long bad = 0;
+    for (size_t k = 0; k < want.size(); k++) {
+        const double e = std::fabs(have[k] / m.level - want[k]);
+        m.err += e;
+        if (e > 12) bad++;
+    }
+    m.err /= std::max<size_t>(1, want.size());
+    m.worst = (double) bad / std::max<size_t>(1, want.size());
+    return m;
 }
 
 static int failures = 0;
@@ -444,6 +493,98 @@ int main() {
         flat[(7 * 64 + 5) * 4] ^= 0;  // (the canvas is evenly grey here, so compare a point with a mark of its own)
         expect(same(90, 48, 40, 5, 5, 7) && same(180, 64, 58, 40, 5, 7) && same(270, 48, 7, 58, 5, 7), "a turned result");
         expect(begin(EQUIRECT, 402, 200, 64, 201, 100, true) == nullptr, "a round canvas must be a multiple of four wide");
+        delete p;
+    }
+    {
+        // All frames put together at once: a sensor a good degree off, frames a sixth lighter or darker, a focal
+        // length told 3% wrong and a lens that bends the picture. Against the canvas laid frame by frame.
+        std::printf("put together at once: wide angle, 9 frames\n");
+        const int w = 640, h = 480;
+        const float f = 520;
+        std::vector<View> views = {{0, 0, 0}};
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) if (i || j) views.push_back({i * 24 * DEG, j * 17 * DEG, 0});
+        rng.seed(31);
+        bend = -0.07f;
+        Pano *p = begin(RECTILINEAR, 1504, 1152, 430, 750, 575, false, 0, 1, true);
+        expect(p != nullptr, "canvas that keeps its frames");
+        int box[4];
+        const Outcome laid = run(p, views, w, h, f, 1.2f, 0.02f, true, 0.16f, box, false, f * 1.03f);
+        bend = 0;
+        float info[16] = {0};
+        const int rc = compose(*p, 1.5f, info);
+        expect(rc == 0, "the frames are put together");
+        if (rc == 0) {
+            const Composed &c = *(const Composed *) p->comp;
+            std::printf("  %d pairs, %d points; %.2f px apart before, %.2f after; focal length %.4f of what was told (true %.4f), bend %.4f (true -0.07)\n",
+                        (int) info[1], (int) info[2], info[3], info[4], info[5], 1 / 1.03f, info[6]);
+            std::printf("  brightness steps between frames %.2f before, %.2f after\n", info[12], info[13]);
+            expect(info[2] > 300, "enough points are found");
+            expect(info[4] < 1.2f && info[4] < info[3] * 0.25f, "the points come together");
+            expect(std::fabs(info[5] - 1 / 1.03f) < 0.012f, "the focal length is found");
+            expect(std::fabs(info[6] + 0.07f) < 0.02f, "the lens' bend is found");
+            expect(info[13] < info[12] * 0.35f, "the brightness steps go");
+            int cb[4];
+            expect(composeBounds(*p, true, cb), "it has an inner box");
+            const int ow = cb[2] - cb[0] + 1, oh = cb[3] - cb[1] + 1;
+            const Seen m = seen(*p, cb);
+            std::printf("  put together: off by %.2f, %.1f%% far off, %dx%d of %dx%d, level %.3f; laid frame by frame: off by %.2f, %.1f%% far off\n",
+                        m.err, 100 * m.worst, ow, oh, c.geo.W, c.geo.H, m.level, laid.err, laid.worst * 100);
+            const long black = m.black;
+            const double sum = m.err, n = 1;
+            expect(black == 0, "the inner box is picture all over");
+            expect(sum / n < 3.0 && sum / n < laid.err * 0.6, "put together it is much closer to the world than laid frame by frame");
+            expect(ow > 1400 && oh > 1000, "and one and a half times the size");
+        }
+        delete p;
+    }
+    {
+        // The same for a whole sphere: it has to close all the way round and at both poles.
+        std::printf("put together at once: sphere, 34 frames\n");
+        const int w = 640, h = 480;
+        const float f = 420;
+        std::vector<View> views;
+        for (int i = 0; i < 8; i++) views.push_back({i * 45 * DEG, 0, 0});
+        for (int i = 0; i < 8; i++) views.push_back({(i * 45 + 22) * DEG, 42 * DEG, 0});
+        for (int i = 0; i < 8; i++) views.push_back({(i * 45 + 22) * DEG, -42 * DEG, 0});
+        for (int i = 0; i < 4; i++) views.push_back({i * 90 * DEG, 76 * DEG, 0});
+        for (int i = 0; i < 4; i++) views.push_back({i * 90 * DEG, -76 * DEG, 0});
+        views.push_back({0, 90 * DEG, 0});
+        views.push_back({0, -90 * DEG, 0});
+        const int W = 1888, H = 944;
+        rng.seed(32);
+        bend = 0.05f;
+        Pano *p = begin(EQUIRECT, W, H, W / (2 * PI), W / 2.f, H / 2.f, true, 0, 1, true);
+        expect(p != nullptr, "sphere canvas that keeps its frames");
+        int box[4];
+        const Outcome laid = run(p, views, w, h, f, 1.0f, 0.01f, true, 0.12f, box, false, f * 0.98f);
+        bend = 0;
+        float info[16] = {0};
+        const int rc = compose(*p, 1.25f, info);
+        expect(rc == 0, "the sphere is put together");
+        if (rc == 0) {
+            const Composed &c = *(const Composed *) p->comp;
+            int cb[4];
+            expect(composeBounds(*p, false, cb), "it has bounds");
+            expect(cb[0] == 0 && cb[1] == 0 && cb[2] == c.geo.W - 1 && cb[3] == c.geo.H - 1 && c.geo.H * 2 == c.geo.W, "the sphere fills its canvas");
+            const Seen m = seen(*p, cb);
+            std::printf("  %d pairs, %d points; %.2f px apart before, %.2f after; focal length %.4f (true %.4f), bend %.4f (true 0.05); steps %.2f to %.2f\n",
+                        (int) info[1], (int) info[2], info[3], info[4], info[5], 1 / 0.98f, info[6], info[12], info[13]);
+            std::printf("  put together: off by %.2f, %.1f%% far off, %dx%d, level %.3f; laid frame by frame: off by %.2f, %.1f%% far off\n",
+                        m.err, 100 * m.worst, c.geo.W, c.geo.H, m.level, laid.err, laid.worst * 100);
+            expect(info[4] < 1.2f, "the points come together all round");
+            expect(std::fabs(info[5] - 1 / 0.98f) < 0.004f, "a ring that closes gives the focal length");
+            expect(m.black == 0, "the sphere has no holes");
+            expect(m.err < 3.0 && m.err < laid.err, "the sphere is closer to the world than laid frame by frame");
+            // The join at the back: the last column and the first are neighbours like any other two.
+            const int cw = c.geo.W, chh = c.geo.H;
+            double join = 0, next = 0;
+            for (int j = chh / 4; j < chh * 3 / 4; j++) {
+                join += std::abs((int) m.out[((size_t) j * cw + cw - 1) * 4 + 1] - (int) m.out[((size_t) j * cw) * 4 + 1]);
+                next += std::abs((int) m.out[((size_t) j * cw + cw / 3) * 4 + 1] - (int) m.out[((size_t) j * cw + cw / 3 + 1) * 4 + 1]);
+            }
+            std::printf("  step across the back join %.2f, across any other column %.2f\n", join / (chh / 2), next / (chh / 2));
+            expect(join < next * 1.6 + chh * 0.25, "no seam at the back");
+        }
         delete p;
     }
     std::printf(failures ? "%d check(s) FAILED\n" : "all checks passed\n", failures);

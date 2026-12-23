@@ -59,6 +59,9 @@ internal class StillPipeline(private val ctl: CameraController) {
         val save: Boolean,
         val raw: Boolean,
     ) {
+        /** What the app enlarges the picture by (zoom past the camera's own reach), as it was when the shutter was pressed. */
+        var enlarge: Float = 1f
+
         /** Tilt-shift as it was set when the shutter was pressed; null without. */
         var tilt: red.elevated.ossfocus.media.TiltShift.Spec? = null
 
@@ -556,7 +559,10 @@ internal class StillPipeline(private val ctl: CameraController) {
         mirror = c.isFront && prefs[P.mirrorFront],
         save = !(raw && prefs[P.raw] == "only"),
         raw = raw,
-    ).also { it.tilt = tiltNow(c) }
+    ).also {
+        it.tilt = tiltNow(c)
+        it.enlarge = ctl.enlargeNow()
+    }
 
     /** Tilt-shift for a photo taken now: round the tapped spot, or the middle. Only in Photo. */
     private fun tiltNow(c: CamInfo): red.elevated.ossfocus.media.TiltShift.Spec? {
@@ -614,7 +620,7 @@ internal class StillPipeline(private val ctl: CameraController) {
         }
         val rawReader = ctl.rawReader
         val raw = allowRaw && rawReader != null && (p.rawMaxRes == p.stillMaxRes)
-        val shot = pick?.first?.let { Shot(it.name, it.heic, it.rotation, it.mirror, it.save, false) } ?: shotFor(c, p, suffix + modeSuffix(p), raw)
+        val shot = pick?.first?.let { f -> Shot(f.name, f.heic, f.rotation, f.mirror, f.save, false).also { it.enlarge = f.enlarge } } ?: shotFor(c, p, suffix + modeSuffix(p), raw)
         if (pick != null) {
             shot.pick = pick
             if (pick.first == null) pick.first = shot
@@ -1525,12 +1531,13 @@ internal class StillPipeline(private val ctl: CameraController) {
             val look = if (doc != null) null else Looks.matrixFor(prefs[P.look], prefs[P.lookStrength])
             val mark = if (doc != null) "off" else prefs[P.watermark]
             val tilt = if (doc != null) null else shot.tilt
-            if (look != null || mark != "off" || doc != null || tilt != null) {
+            val en = if (doc != null) 1f else shot.enlarge
+            if (look != null || mark != "off" || doc != null || tilt != null || en > 1f) {
                 val info = Finish.Info(
                     result?.get(CaptureResult.SENSOR_EXPOSURE_TIME), result?.get(CaptureResult.SENSOR_SENSITIVITY),
                     result?.get(CaptureResult.LENS_APERTURE),
                 )
-                val done = Finish.onPixels(pic, look, mark, info, doc, tilt)
+                val done = Finish.onPixels(pic, look, mark, info, doc, tilt, en)
                 if (done != null) {
                     pic.recycle()
                     pic = done
@@ -1624,12 +1631,16 @@ internal class StillPipeline(private val ctl: CameraController) {
                 val look = if (shot.heic || doc != null) null else Looks.matrixFor(prefs[P.look], prefs[P.lookStrength])
                 val mark = if (shot.heic || doc != null) "off" else prefs[P.watermark]
                 val tilt = if (shot.heic || doc != null) null else shot.tilt
-                val finished = if (look != null || mark != "off" || doc != null || tilt != null) {
-                    Finish.apply(bytes, null, shot.mirror, look, mark, null, prefs[P.jpegQuality], doc, tilt)
+                // Enlarging needs the pixels too; a HEIC file stays as the camera made it.
+                val en = if (shot.heic || doc != null) 1f else shot.enlarge
+                val finished = if (look != null || mark != "off" || doc != null || tilt != null || en > 1f) {
+                    Finish.apply(bytes, null, shot.mirror, look, mark, null, prefs[P.jpegQuality], doc, tilt, en)
                 } else {
                     null
                 }
-                if (finished == null && (look != null || mark != "off" || doc != null || tilt != null)) {
+                if (finished == null && en > 1f && look == null && mark == "off" && tilt == null) {
+                    ctl.toast("Too large to enlarge here: saved as the lens saw it")
+                } else if (finished == null && (look != null || mark != "off" || doc != null || tilt != null)) {
                     ctl.toast(if (doc != null) "The page could not be cut out: the whole photo is saved" else "Too large for a look, watermark or tilt-shift here: saved without")
                 }
                 val ticket = shot.ticket
@@ -2026,12 +2037,12 @@ internal class StillPipeline(private val ctl: CameraController) {
         val look = Looks.matrixFor(prefs[P.look], prefs[P.lookStrength])
         val mark = prefs[P.watermark]
         val tilt = shot.tilt
-        if (look != null || mark != "off" || tilt != null) {
+        if (look != null || mark != "off" || tilt != null || shot.enlarge > 1f) {
             val info = Finish.Info(
                 result?.get(CaptureResult.SENSOR_EXPOSURE_TIME), result?.get(CaptureResult.SENSOR_SENSITIVITY),
                 result?.get(CaptureResult.LENS_APERTURE),
             )
-            Finish.apply(jpeg, rotation, mirror, look, mark, info, quality, tilt = tilt)?.let {
+            Finish.apply(jpeg, rotation, mirror, look, mark, info, quality, tilt = tilt, enlarge = shot.enlarge)?.let {
                 jpeg = it
                 rotation = 0
                 mirror = false

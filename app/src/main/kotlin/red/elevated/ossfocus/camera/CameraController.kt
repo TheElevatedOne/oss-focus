@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.update
 import red.elevated.ossfocus.log.FLog
 import red.elevated.ossfocus.media.GlCompositor
 import red.elevated.ossfocus.media.MediaSaver
+import red.elevated.ossfocus.media.Retime
 import red.elevated.ossfocus.proc.NativeProc
 import red.elevated.ossfocus.profile.DeviceProfile
 import red.elevated.ossfocus.profile.Recipe
@@ -230,6 +231,16 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     /** Lenses that gave no RAW when asked this way. */
     private val rawNo = HashSet<String>()
 
+    /**
+     * Past the zoom a camera of several lenses does itself, its longest lens runs as a camera of its own (it has
+     * a digital zoom of its own on top of its glass). On while that is so; the stop it runs on.
+     */
+    private var farOn = false
+    private var farStop: LensStop? = null
+
+    /** The zoom up to which the camera in use makes the picture; past it the app enlarges. 0: no enlarging now. */
+    private var deviceTop = 0f
+
     /** Lenses that do not open as a camera of their own, and lenses that cannot be held at all, in this run. */
     private val noOpen = HashSet<String>()
     private val noLock = HashSet<String>()
@@ -257,8 +268,11 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     private var fpsSince = 0L
 
     /** A frame rate from the feature hunt is measured once more in real use: seconds counted, and whether it is settled. */
-    private var rateChecks = 0
+    private val rateMeter = RateMeter()
     private var rateSettled = false
+
+    /** A verdict that would restart the camera, reached while a recording runs: it waits for the recording's end. */
+    private var rateHeld: (() -> Unit)? = null
     private var lastLiveAt = 0L
     private var retries = 0
 
@@ -280,6 +294,11 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     internal var postReader: ImageReader? = null
     private var tapAt = 0L
     private var recordStartedAt = 0L
+
+    /** Slow motion: the frames that arrived while recording, and the sensor's time of the first and the last. */
+    private var recFrames = 0
+    private var recFirstNs = 0L
+    private var recLastNs = 0L
     private val recordButton = RecordButton()
 
     /** Ends a recording that was let go before it had anything in it. */
@@ -967,6 +986,9 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     override val analysisActive: Boolean get() = analyzer.active
     override val nativeProc: Boolean get() = NativeProc.available
 
+    /** Frames that are kept to the end may be larger, where the phone has the memory for some thirty of them. */
+    override val panoFrame: Size get() = if (panoType() != PanoType.SWEEP && panoRound() >= 6000) Size(2048, 1536) else Size(1600, 1200)
+
     /** Not for a photo another app asked for: that one expects a JPEG. */
     override val lossless: Boolean get() = prefs[P.photoFormat] == "png" && !intentMode
     override val encoders: Encoders get() = DeviceEncoders
@@ -1122,7 +1144,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         val std = Sizes.still(this, c, ImageFormat.JPEG, false, Mode.PHOTO)
         val hi = Sizes.still(this, c, ImageFormat.JPEG, true, Mode.HIRES)
         if ((std != null && hi != null && hi.size.area() > std.size.area() * 14 / 10) || Sizes.superFor(this, c) != null) out += Mode.HIRES
-        if (c.highSpeedCapable && Sizes.highSpeed(c) != null) out += Mode.SLOWMO
+        if ((c.highSpeedCapable && Sizes.highSpeed(c) != null) || prefs[P.pretendSlow]) out += Mode.SLOWMO
         out += Mode.TIMELAPSE
         if (!c.isFront) {
             out += Mode.DOCUMENT
@@ -1256,6 +1278,54 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         openCamera()
     }
 
+    /** The zoom may go past what the camera does itself: in the modes that take a plain picture or video, with nothing held or picked. */
+    private fun reachOn(): Boolean =
+        !compat && !intentMode && (mode == Mode.PHOTO || mode == Mode.PRO || mode == Mode.MOON || mode == Mode.STREET || mode == Mode.VIDEO) &&
+            lockStop == null && pickId == null && !macro && sweep == null && prefs[P.forcedCamera].isEmpty() && prefs[P.zoomReach] != ZoomReach.CAMERA
+
+    /** The longest lens, where it opens as a camera of its own. */
+    private fun farLens(g: FacingGroup): LensStop? {
+        val s = g.stops.filter { it.camId != null && !it.fixedText && it.kind == LensKind.TELE }.maxByOrNull { it.base } ?: return null
+        val id = s.camId ?: return null
+        if (id == g.primary.cam.id || id in noOpen || id in noLock || learned.skip("open:$id")) return null
+        val lens = catalog.info(id) ?: return null
+        return s.takeIf { lens.backwardCompatible && lens.map != null }
+    }
+
+    private fun lensTop(g: FacingGroup): Float = farLens(g)?.let { s -> s.base * (catalog.info(s.camId ?: "")?.zoomMax ?: 1f) } ?: 0f
+
+    /** The top of the zoom range, given what the cameras do themselves ([cameraTop]) in a session on plan [p]. */
+    private fun reachTop(g: FacingGroup, cameraTop: Float, p: Plan?): Float {
+        if (!reachOn() || cameraTop < min(g.maxZoom, 100f) - 0.01f) return cameraTop
+        if (p != null && (p.highSpeed || p.label == Sizes.SLOWMO_VIEW || (p.extension >= 0 && mode != Mode.PHOTO))) return cameraTop
+        return ZoomReach.top(cameraTop, lensTop(g), prefs[P.zoomReach], photo = !mode.video)
+    }
+
+    /** At zoom [z] the longest lens is to run as a camera of its own. */
+    private fun farWanted(g: FacingGroup, z: Float): Boolean {
+        if (!reachOn()) return false
+        // RAW goes with the lens anyway, and the maker's processing knows its own lenses only.
+        if (rawFollows(g) && rawLens(g, z) != null) return false
+        if (mode == Mode.PHOTO && extensionAt(g.primary.cam, z) >= 0) return false
+        return ZoomReach.far(z, g.primary.maxDisplay, lensTop(g), farOn)
+    }
+
+    /** The zoom has come to rest on the other side of where the longest lens takes over. */
+    private val farSwitch = Runnable {
+        val g = group() ?: return@Runnable
+        if (recordingActive || sweep != null || device == null) return@Runnable
+        if (farWanted(g, zoom) == farOn) return@Runnable
+        if (!_state.value.ready) {
+            pendingZoom = zoom
+            return@Runnable
+        }
+        FLog.i(TAG, "Zoom ${"%.1f".format(zoom)}x: ${if (farOn) "back inside what camera ${g.primary.cam.id} zooms to itself" else "past what camera ${g.primary.cam.id} zooms to (${g.primary.maxDisplay}x): its longest lens goes on alone"}")
+        restart(Switching.LENS, "zoom reach")
+    }
+
+    /** What the app enlarges the camera's picture by right now; 1 inside the camera's own range. */
+    internal fun enlargeNow(): Float = ZoomReach.enlarge(zoom, deviceTop)
+
     /** RAW is wanted where a camera of several lenses would keep it on its main one: the zoom then picks the lens. */
     private fun rawFollows(g: FacingGroup): Boolean =
         !compat && !intentMode && (mode == Mode.PHOTO || mode == Mode.PRO) && prefs[P.raw] != "off" && g.primary.cam.rawCapable &&
@@ -1343,6 +1413,17 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 }
             }
         }
+        farStop = null
+        if (lock == null && wantsExt < 0 && farWanted(g, zoom)) {
+            val far = farLens(g)
+            val lens = far?.camId?.let { catalog.info(it) }
+            if (far != null && lens != null) {
+                farOn = true
+                farStop = far
+                return ZoomDevice(lens, far.base)
+            }
+        }
+        farOn = false
         val byZoom = g.resolve(zoom)
         if (mode == Mode.SLOWMO && !byZoom.cam.highSpeedCapable) return g.primary
         if (wantsExt >= 0 && wantsExt !in extensions(byZoom.cam)) return g.primary
@@ -1366,16 +1447,18 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
             openDual(g, modes, stripCount)
             return
         }
-        zoom = zoom.coerceIn(g.minZoom, g.maxZoom)
+        zoom = zoom.coerceIn(g.minZoom, reachTop(g, min(g.maxZoom, 100f), null).coerceAtLeast(g.maxZoom))
         var zd = resolveCamera(g)
         var pl = plansFor(zd.cam)
         // A forced, picked, macro or held camera is outside the zoom map: its own range, 1x = its native view.
         val solo = g.devices.none { it === zd }
         if (solo) {
-            zoom = zoom.coerceIn(zd.minDisplay, zd.maxDisplay)
+            // The longest lens on its own for the far end of the zoom: the app enlarges past what it does itself.
+            val top = if (farStop != null) reachTop(g, min(g.maxZoom, 100f), pl.firstOrNull()).coerceAtLeast(zd.maxDisplay) else zd.maxDisplay
+            zoom = zoom.coerceIn(zd.minDisplay, top)
         } else {
             // Slow motion and the vendor's night / portrait run on the main lens only.
-            val w = zoomWindow(g, pl.firstOrNull())
+            val w = zoomWindow(g, pl.firstOrNull()).let { it.start..reachTop(g, it.endInclusive, pl.firstOrNull()) }
             if (zoom !in w) {
                 FLog.d(TAG, "Zoom $zoom is outside $w of plan '${pl.firstOrNull()?.label}': back to the main lens")
                 zoom = 1f.coerceIn(w.start, w.endInclusive)
@@ -1409,7 +1492,11 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         // The held button, if it is this camera that it holds.
         val held = lockStop?.takeIf { lockVia != null || (solo && it.camId == zd.cam.id) }
         // A lens open as a camera of its own only because RAW goes with the zoom.
-        val roam = solo && rawStop != null
+        val roam = solo && (rawStop != null || farStop != null)
+        // Where the range ends for this session, and up to where this camera makes the picture itself.
+        val reach = if (solo && !roam) zd.maxDisplay else reachTop(g, if (roam) min(g.maxZoom, 100f) else zoomWindow(g, pl.firstOrNull()).endInclusive, pl.firstOrNull())
+        deviceTop = if (reach > zd.maxDisplay + 0.001f && !mode.video) zd.maxDisplay else 0f
+        if (farStop != null) FLog.i(TAG, "Zoom ${"%.1f".format(zoom)}x: lens ${farStop?.camId} (${farStop?.label}x) runs as a camera of its own up to ${zd.maxDisplay}x" + if (reach > zd.maxDisplay + 0.001f) ", the app enlarges from there to ${reach}x" else "")
         if (rawStop != null) FLog.i(TAG, "RAW at ${"%.2f".format(zoom)}x comes from lens ${rawStop?.camId} (${rawStop?.label}x), " + if (lockVia != null) "through camera ${zd.cam.id}" else "open as a camera of its own")
         zoomDevice = zd
         val c = zd.cam
@@ -1436,7 +1523,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 zoom = zoom,
                 // A lens RAW is on for the moment stays part of the whole range: the zoom leads out of it again.
                 zoomMin = if (roam) g.minZoom else if (solo) zd.minDisplay else max(zoomWindow(g, pl.firstOrNull()).start, lockFloor()),
-                zoomMax = if (roam) min(g.maxZoom, 100f) else if (solo) zd.maxDisplay else zoomWindow(g, pl.firstOrNull()).endInclusive,
+                zoomMax = reach, deviceTop = deviceTop,
                 // The buttons stay while a lens is held: another one lets go of it.
                 stops = if (solo && held == null && !roam) emptyList() else if (solo) stopsFor(g, g.minZoom..g.maxZoom) else stopsFor(g, zoomWindow(g, pl.firstOrNull())),
                 lensLock = held?.zoom,
@@ -1595,7 +1682,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
      * through the camera that contains it. True when that is what happened and the camera is starting again.
      */
     private fun lensDidNotOpen(c: CamInfo, why: String): Boolean {
-        val lock = lockStop ?: rawStop ?: return false
+        val lock = lockStop ?: rawStop ?: farStop ?: return false
         if (lock.camId != c.id || lockVia != null || !soloCamera || c.id !in (group?.primary?.cam?.physicalIds ?: emptySet())) return false
         FLog.i(TAG, "Camera ${c.id} does not open on its own ($why): holding the lens through camera ${group?.primary?.cam?.id}")
         noOpen += c.id
@@ -1666,9 +1753,18 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     private fun checkWonRate(fps: Float) {
         val p = plan ?: return
         val v = p.video ?: return
-        if ((p.recipe == null && !p.trial) || rateSettled) return
-        if (++rateChecks < 3) return
+        if (rateSettled) return
         rateSettled = true
+        if (p.recipe == null && !p.trial) return
+        // Whatever the verdict asks for that starts the camera again waits while a recording runs: a recording is never cut short for it.
+        fun later(what: () -> Unit) {
+            if (recordingActive) {
+                FLog.i(TAG, "Plan '${p.label}': the camera is recording, what follows from this waits for its end")
+                rateHeld = what
+            } else {
+                what()
+            }
+        }
         val c = cam
         if (p.trial && c != null) {
             // A rate the camera does not list, chosen by hand for the first time on this phone.
@@ -1680,22 +1776,22 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 h.post { publishRates() }
             } else if (v.hdr != 0L) {
                 // It may be the 10-bit format that does not go at this rate: the same rate without it comes next.
-                experimentFailed("%.0f fps arrive instead of %d in HDR".format(fps, v.fps), tell = false)
+                later { experimentFailed("%.0f fps arrive instead of %d in HDR".format(fps, v.fps), tell = false) }
             } else if (p.recipe != null) {
                 // Said twice: a single failure counts as chance elsewhere, this one was measured.
                 learned.failed("$key:way")
                 learned.failed("$key:way")
                 FLog.w(TAG, "Plan '${p.label}': %.0f of %d fps arrive the ${p.recipe.maker} way '${p.recipe.id}'; once more without it".format(fps, v.fps))
-                h.post { restart(Switching.MODE, "frame rate on trial, without the maker's key") }
+                later { h.post { restart(Switching.MODE, "frame rate on trial, without the maker's key") } }
             } else {
                 learned.failed(key)
                 learned.failed(key)
-                experimentFailed("%.0f fps arrive instead of %d".format(fps, v.fps))
+                later { experimentFailed("%.0f fps arrive instead of %d".format(fps, v.fps)) }
             }
             return
         }
         if (fps < v.fps * 0.8f) {
-            experimentFailed("%.0f fps arrive instead of %d".format(fps, v.fps))
+            later { experimentFailed("%.0f fps arrive instead of %d".format(fps, v.fps)) }
         } else {
             FLog.i(TAG, "Plan '${p.label}': %.1f fps arrive, as the feature hunt found".format(fps))
         }
@@ -2117,7 +2213,9 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
             if (g != null && !soloCamera) {
                 // A fallback plan can allow more lenses than the one that was tried first.
                 val w = zoomWindow(g, p)
-                _state.update { it.copy(zoomMin = max(w.start, lockFloor()), zoomMax = w.endInclusive, stops = stopsFor(g, w)) }
+                val reach = reachTop(g, w.endInclusive, p)
+                deviceTop = if (reach > (zoomDevice?.maxDisplay ?: reach) + 0.001f && !mode.video) zoomDevice?.maxDisplay ?: 0f else 0f
+                _state.update { it.copy(zoomMin = max(w.start, lockFloor()), zoomMax = reach, deviceTop = deviceTop, stops = stopsFor(g, w)) }
             }
             if (p.extension >= 0) {
                 createExtensionSession(d, c, p, ps, idx, myGen)
@@ -2202,8 +2300,9 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                         return
                     }
                     fpsSince = 0
-                    rateChecks = 0
+                    rateMeter.reset()
                     rateSettled = false
+                    rateHeld = null
                     updateRepeating()
                 }
 
@@ -2616,9 +2715,12 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
 
     fun setPanoType(t: PanoType) {
         if (_state.value.longRunning) return
+        val before = panoFrame
         prefs[P.panoType] = t.id
         val p = plan
         _state.update { it.copy(panoType = panoType(), engine = if (p != null) Sizes.engine(this, p) else it.engine) }
+        // A sweep is laid while the phone turns and wants small frames; the other kinds get larger ones.
+        if (mode == Mode.PANORAMA && panoFrame != before && device != null) h.post { restart(Switching.MODE, "panorama frames of ${panoFrame.width}x${panoFrame.height}") }
     }
 
     /**
@@ -2670,14 +2772,8 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
 
     internal fun manualExposure(c: CamInfo) = proActive && c.manualSensor && pro.iso != null && pro.shutterNs != null
 
-    private fun fpsRange(c: CamInfo, fps: Int, fixed: Boolean): Range<Int>? {
-        if (c.fpsRanges.isEmpty()) return null
-        val scale = if (c.fpsRanges.any { it.upper > 1000 }) 1000 else 1 // some legacy HALs report fps * 1000
-        val want = fps * scale
-        val exact = c.fpsRanges.filter { it.upper == want }
-        if (exact.isNotEmpty()) return if (fixed) exact.maxBy { it.lower } else exact.minBy { it.lower }
-        return c.fpsRanges.filter { it.upper <= want }.maxByOrNull { it.upper * 1000 + it.lower }
-    }
+    private fun fpsRange(c: CamInfo, fps: Int, fixed: Boolean, unlisted: Boolean = false): Range<Int>? =
+        Sizes.aeRange(c.fpsRanges.toList(), fps, fixed, unlisted)
 
     /** What was last written to the log about each effect, so that it is said once and not with every request. */
     private val effectTold = HashMap<String, String>()
@@ -2776,6 +2872,10 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
             if (ev != 0) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
             Sizes.highSpeedRange(c, v.size, v.captureFps?.toInt() ?: v.fps, recordingActive || p.hsFixed)
                 ?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            // Filtering the mains' flicker means exposures of 1/100 or 1/120 s, which caps the frame rate there.
+            if (prefs[P.antibanding] == "auto" && c.antibandingModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF)) {
+                b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF)
+            }
             return
         }
 
@@ -2908,7 +3008,8 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         if (v != null) {
             val sensorFps = v.captureFps?.takeIf { p.highSpeed }?.toInt() ?: (if (mode == Mode.TIMELAPSE) 30 else v.fps)
             // Auto frame rate lets exposure drop the rate in dim light instead of raising the gain.
-            val range = fpsRange(c, sensorFps, fixed = (recordingActive && !prefs[P.videoAutoFps]) || sensorFps > 30)
+            // A plan with a rate above what the camera lists is only made where that rate was found or is on trial.
+            val range = fpsRange(c, sensorFps, fixed = (recordingActive && !prefs[P.videoAutoFps]) || sensorFps > 30, unlisted = !p.highSpeed && mode == Mode.VIDEO)
             range?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             if (!p.highSpeed) {
                 // Automatic: the strongest the camera has, which is the one that steadies the viewfinder too.
@@ -3055,6 +3156,22 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         }
         still.onPreviewState(af, ae)
         trackTapFocus(af, r)
+        if (!rateSettled) {
+            val ts = r.get(CaptureResult.SENSOR_TIMESTAMP)
+            if (ts != null && rateMeter.frame(ts)) checkWonRate(rateMeter.fps)
+        }
+        if (recordingActive && mode == Mode.SLOWMO) {
+            val ts = r.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
+            if (ts > recLastNs) {
+                if (recFirstNs == 0L) recFirstNs = ts
+                recLastNs = ts
+                recFrames++
+                if (recFrames % 60 == 0) {
+                    val fps = (recFrames - 1) * 1e9f / (recLastNs - recFirstNs).coerceAtLeast(1)
+                    _state.update { it.copy(slowFps = fps) }
+                }
+            }
+        }
         fpsFrames++
         val now = SystemClock.elapsedRealtime()
         if (fpsSince == 0L) {
@@ -3067,7 +3184,6 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 val f = fpsFrames * 1000f / (now - fpsSince)
                 fpsSince = now
                 fpsFrames = 0
-                checkWonRate(f)
                 f
             } else {
                 _live.value.fps
@@ -3155,6 +3271,20 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
             }
             h.removeCallbacks(rawSwitch)
         }
+        if (reachOn() && !recordingActive) {
+            // Past what the camera zooms to itself its longest lens takes over, and hands back on the way down.
+            if (farWanted(g, z) != farOn) {
+                if (abs(z - zoom) < 0.0005f) return
+                zoom = z
+                _state.update { it.copy(zoom = z) }
+                // Until the other camera runs the app enlarges what this one shows.
+                zoomRequest()
+                h.removeCallbacks(farSwitch)
+                h.postDelayed(farSwitch, 280)
+                return
+            }
+            h.removeCallbacks(farSwitch)
+        }
         val inExtension = (plan?.extension ?: -1) >= 0 || (mode == Mode.NIGHT && plan == null)
         if (!solo && lockVia == null && !recordingActive && mode != Mode.PORTRAIT && !inExtension) {
             var target = g.resolve(z)
@@ -3174,7 +3304,8 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
                 return
             }
         }
-        z = z.coerceIn(cur.minDisplay, cur.maxDisplay)
+        // Past this camera's own range the app enlarges (photos only, and never into a running recording).
+        z = z.coerceIn(cur.minDisplay, if (deviceTop > 0f && !recordingActive) max(cur.maxDisplay, st.zoomMax) else cur.maxDisplay)
         if (abs(z - zoom) < 0.0005f) return
         zoom = z
         _state.update { it.copy(zoom = z) }
@@ -3378,8 +3509,10 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
     private fun regionAt(c: CamInfo, vx: Float, vy: Float, sizeFrac: Float): MeteringRectangle {
         // A framed view shows a cut of the picture: the point is taken back into the whole of it first.
         val whole = if (plan?.framed == true) framing?.toPicture(vx, vy) else null
-        val nxIn = whole?.first?.coerceIn(0f, 1f) ?: vx
-        val ny = whole?.second?.coerceIn(0f, 1f) ?: vy
+        // An enlarged view shows the middle of the picture: the point is taken back into the whole of it too.
+        val en = if (mode == Mode.PANORAMA && _state.value.panoType != PanoType.SWEEP) PanoMath.SPACE_VIEW else enlargeNow()
+        val nxIn = ZoomReach.toPicture(whole?.first?.coerceIn(0f, 1f) ?: vx, en)
+        val ny = ZoomReach.toPicture(whole?.second?.coerceIn(0f, 1f) ?: vy, en)
         val nx = if (c.isFront) 1f - nxIn else nxIn
         var u: Float
         var v: Float
@@ -3567,6 +3700,9 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         }
         recordingActive = true
         recordStartedAt = SystemClock.elapsedRealtime()
+        recFrames = 0
+        recFirstNs = 0L
+        recLastNs = 0L
         if (p.framed) {
             // The side that is up now stays up for the whole recording, and the drawing feeds the encoder.
             framing?.base(deviceOrientation)
@@ -3608,7 +3744,20 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
             "Recording stopped after ${SystemClock.elapsedRealtime() - recordStartedAt} ms: ${uri ?: "nothing saved"}" +
                 (if (silent) " (failed high speed attempt, not reported)" else "") + (if (fromClose) " (camera is closing)" else ""),
         )
-        _state.update { it.copy(recording = false, paused = false) }
+        _state.update { it.copy(recording = false, paused = false, slowFps = 0f) }
+        val slowJob = if (mode == Mode.SLOWMO && uri != null && !silent && !intentMode) {
+            SlowJob(
+                uri, (recLastNs - recFirstNs) / 1000, recFrames, prefs[P.slowmoPlayback], prefs[P.pretendSlow] && !highSpeed,
+                plan?.video?.captureFps?.toInt()?.takeIf { highSpeed } ?: 0,
+            )
+        } else {
+            null
+        }
+        rateHeld?.let { held ->
+            // The frame rate turned out not to arrive while this was being recorded: now the camera may start again.
+            rateHeld = null
+            if (!fromClose) h.post { held() }
+        }
         if (silent) return
         if (prefs[P.shutterSound]) runCatching { sound.play(MediaActionSound.STOP_VIDEO_RECORDING) }
         if (highSpeed) {
@@ -3619,6 +3768,14 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         }
         if (intentMode) {
             emit(CamEvent.IntentResult(uri, uri != null))
+        } else if (slowJob != null) {
+            io.post {
+                val done = slowDown(slowJob)
+                if (done != null) {
+                    val thumb = saver.thumbnail(done)
+                    _state.update { it.copy(thumb = thumb ?: it.thumb, lastUri = done, lastIsVideo = true) }
+                }
+            }
         } else if (uri != null) {
             io.post {
                 val thumb = saver.thumbnail(uri)
@@ -3627,6 +3784,65 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
         } else {
             toast("Video was not saved")
         }
+    }
+
+    /** A slow motion recording as it left the recorder, with what the camera delivered while it ran. */
+    private class SlowJob(val uri: Uri, val spanUs: Long, val results: Int, val slow: Boolean, val half: Boolean, val asked: Int)
+
+    /**
+     * Slow motion from what really arrived (media/Retime): the recording, made at the pace of life, is written
+     * again with its time stretched so that each of its frames plays at 30 a second. The file to show, or null
+     * when there was nothing worth keeping.
+     */
+    private fun slowDown(j: SlowJob): Uri? {
+        val c = Retime.count(app, j.uri)
+        if (c == null) {
+            FLog.w(TAG, "Slow motion: the recording could not be read back, it stays as the recorder wrote it")
+            return j.uri
+        }
+        val t = Retime.timing(c.frames, c.lastUs - c.firstUs, j.spanUs, j.slow, j.half)
+        FLog.i(
+            TAG,
+            "Slow motion: ${c.frames} frames in the file over ${(c.lastUs - c.firstUs) / 1000} ms of its time, ${j.results} from the camera over ${j.spanUs / 1000} ms" +
+                (if (j.asked > 0) ", ${j.asked} fps asked for" else "") +
+                (t?.let { ": ${"%.1f".format(it.realFps)} fps arrived, plays at ${"%.1f".format(it.playFps)} (${"%.1f".format(it.factor)} times slower), time x ${"%.3f".format(it.scale)}" } ?: ": too little to keep"),
+        )
+        if (t == null) {
+            saver.delete(j.uri)
+            toast("Nothing was recorded: too few frames arrived")
+            return null
+        }
+        var out = j.uri
+        if (kotlin.math.abs(t.scale - 1.0) > 0.02) {
+            val name = saver.name("VID", if (t.slowed) "_SLOW" else "") + ".mp4"
+            val p = saver.create(name, "video/mp4", true)
+            val fd = p?.let { saver.descriptor(it) }
+            if (p == null || fd == null) {
+                p?.let { saver.discard(it) }
+                FLog.w(TAG, "Slow motion: no place for the slowed file, the recording stays as it is")
+            } else {
+                val n = try {
+                    // Slowed, the frames are spaced evenly: the camera's own pace wanders, most of all in dim light.
+                    Retime.copy(app, j.uri, fd.fileDescriptor, c.shown, t.scale, if (t.slowed) (1e6f / t.playFps).toLong() else 0L, t.playFps, if (t.slowed) t.realFps else null)
+                } finally {
+                    runCatching { fd.close() }
+                }
+                if (n == c.frames) {
+                    saver.publish(p)
+                    saver.delete(j.uri)
+                    out = p.uri
+                } else {
+                    saver.discard(p)
+                    FLog.w(TAG, "Slow motion: only $n of ${c.frames} frames written, the recording stays as it is")
+                }
+            }
+        }
+        when {
+            j.half -> toast("Test: plays at half its pace")
+            j.slow && !t.slowed -> toast("Too dark for slow motion: %.0f frames a second arrived. Saved at normal speed".format(t.realFps))
+            j.slow && j.asked > 0 && t.realFps < j.asked * 0.8f -> toast("%.0f of %d frames a second arrived: %.0f times slower".format(t.realFps, j.asked, t.factor))
+        }
+        return out
     }
 
     /** A frame of a panorama made of single frames has been taken. */
@@ -3786,7 +4002,7 @@ class CameraController(val app: Context, override val prefs: Prefs) : PlanCtx {
             P.limitPhotoMp.key, P.limitVideoWidth.key, P.limitFps.key,
             P.slowmoPlayback.key, P.timelapseSpeed.key, P.vendorTags.key, P.slowmoChoice.key,
             P.dualLayout.key, P.dualSource.key, P.dualTry.key, P.videoHdrFormat.key, P.photoEngine.key, P.wideColor.key,
-            P.astro.key, P.motionPhoto.key, P.horizonLock.key, P.autoFrame.key,
+            P.astro.key, P.motionPhoto.key, P.horizonLock.key, P.autoFrame.key, P.zoomReach.key, P.pretendSlow.key,
         )
         private val ANALYSIS_KEYS = setOf(P.histogram.key, P.peaking.key, P.zebra.key, P.qrScan.key)
     }

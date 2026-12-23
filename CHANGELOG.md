@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.0.3-alpha
+
+From the second day on a real phone (Xiaomi 15T Pro). Everything builds and passes its tests, the stitching also a
+check against a known scene, and a run on the emulator; on a phone it is yet to be seen.
+
+- **120 fps video no longer stops.** A rate the camera does not list was asked for as "up to 60", so 60 arrived, the
+  trial failed and the camera was restarted in the middle of the recording. The rate is now asked for exactly, as the
+  phone's own camera does, it is judged within half a second, and a recording that has begun is never interrupted:
+  the verdict waits until it ends.
+- **Slow motion by what really arrives.** The file used to be stretched by the rate asked for (240 to 30, eight
+  times) whatever came in; in dim light a phone delivers 120, 60 or fewer frames a second under the name of 240, and
+  the result played at a few frames a second. The app now counts the frames, slows the file by exactly that and
+  spaces them evenly, so every frame plays for a thirtieth of a second. The rate is shown while recording. Fewer than
+  45 frames a second: saved at normal speed with a message. The mains' flicker filter is off in slow motion, as it
+  caps the rate.
+- **Sphere, Wide and Fisheye in a dark space.** The live picture sits small in the middle; every frame taken stays
+  where it was shot and moves with the phone, so you see what is covered and what is not.
+- **A new stitcher for Sphere, Wide and Fisheye.** The frames are kept and put together at once when the last is in:
+  points are matched between all overlapping frames; all directions, the focal length and the lens' bend are solved
+  together; each frame's brightness is evened out; the joins run where frames differ least; the picture is mixed in
+  five bands of detail. On the test scene the error against the true picture falls to a fifth. Frames are larger
+  (up to 2048×1536) and the result up to 26 MP on phones with 8 GB or more. A thing close to the camera, seen from a
+  phone that moved, can still be cut by a join.
+- **Zoom to 100×.** Settings → General → Zoom reach: the camera's own range, as far as the longest lens goes on its
+  own, 100× (default) or 200×. Past the camera's limit the telephoto lens runs alone (50× on the Xiaomi 15T Pro); past
+  that the app enlarges the picture, in the viewfinder and in the photo. Videos, RAW and HEIC files are not enlarged.
+  In Photo, Pro, Moon, Street and Video.
+- Device support: "Slow motion from any video" for trying out the slowing down on a camera without high speed.
+
 ## 0.0.2-alpha
 
 Fixes from the first day on a real phone (Xiaomi 15T Pro). They build and pass their tests and a run on the

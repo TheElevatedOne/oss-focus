@@ -136,7 +136,17 @@ struct Kept {
     float fx = 0, fy = 0, cx = 0, cy = 0;
 };
 
+struct Pano;
+
+/** Frees what [compose] made (panostitch.inc). */
+void dropComposed(Pano &p);
+
 struct Pano {
+    /** The picture put together from all kept frames at once, once that has been done (a Composed). */
+    void *comp = nullptr;
+
+    ~Pano() { dropComposed(*this); }
+
     int proj = EQUIRECT;
     int W = 0, H = 0;
     /** Pixels per radian (strip, sphere), the focal length (flat view), or pixels per unit of 2·tan(angle / 2) (fisheye). */
@@ -1152,6 +1162,8 @@ void shift(const uint8_t *a, const uint8_t *b, int sw, int sh, float out[3]) {
 
 } // namespace pano
 
+#include "panostitch.inc"
+
 #ifdef __ANDROID__
 extern "C" {
 
@@ -1259,6 +1271,39 @@ Java_red_elevated_ossfocus_proc_NativeProc_panoShift(JNIEnv *env, jclass, jobjec
     }
     env->SetFloatArrayRegion(out, 0, 3, r);
     return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_red_elevated_ossfocus_proc_NativeProc_panoCompose(JNIEnv *env, jclass, jlong handle, jfloat scale, jfloatArray info) {
+    auto *p = (pano::Pano *) (intptr_t) handle;
+    if (!p || !info || env->GetArrayLength(info) < 16) return -1;
+    float out[16] = {0};
+    const int rc = pano::compose(*p, scale, out);
+    env->SetFloatArrayRegion(info, 0, 16, out);
+    return rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_red_elevated_ossfocus_proc_NativeProc_panoComposeBounds(JNIEnv *env, jclass, jlong handle, jboolean inner, jintArray box) {
+    auto *p = (pano::Pano *) (intptr_t) handle;
+    if (!p || !box || env->GetArrayLength(box) < 4) return -1;
+    int b[4] = {0, 0, -1, -1};
+    if (!pano::composeBounds(*p, inner == JNI_TRUE, b)) return 0;
+    env->SetIntArrayRegion(box, 0, 4, (const jint *) b);
+    return 1;
+}
+
+JNIEXPORT jint JNICALL
+Java_red_elevated_ossfocus_proc_NativeProc_panoComposeFinish(JNIEnv *env, jclass, jlong handle, jobject bitmap, jint x0, jint y0) {
+    auto *p = (pano::Pano *) (intptr_t) handle;
+    if (!p || !bitmap) return -1;
+    AndroidBitmapInfo bi;
+    if (AndroidBitmap_getInfo(env, bitmap, &bi) != ANDROID_BITMAP_RESULT_SUCCESS || bi.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return -2;
+    void *px = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &px) != ANDROID_BITMAP_RESULT_SUCCESS || !px) return -3;
+    const int rc = pano::composeFinish(*p, (uint8_t *) px, (int) bi.stride, (int) bi.width, (int) bi.height, x0, y0);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return rc;
 }
 
 JNIEXPORT void JNICALL

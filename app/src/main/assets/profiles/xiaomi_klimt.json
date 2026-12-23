@@ -4,7 +4,7 @@
     "manufacturer": "xiaomi",
     "device": "klimt"
   },
-  "notes": "From the report of 2026-12-20 (Android 17, MT6991). Camera 0 is the logical back camera over 2 (main, 23 mm), 3 (ultra-wide, 15 mm) and 4 (tele, 114 mm) and switches lenses by zoom ratio 0.6-10; nothing needs overriding. Hidden camera 5 is a second logical camera with zoom up to 100x but without extensions; it is not used. The HAL lists no still size above 4096x3072 for any camera and no maximum-resolution stream map, so the 50 MP readout is not reachable and there is no Hi-Res mode. Vendor extensions on camera 0: AUTO, BOKEH, NIGHT. High speed video: 1080p at 240 fps, 2160p at 120 fps. 2026-12-22: sensors are OVX9100 (main, 50 MP), OV13B (ultra-wide), S5KJN5 (tele, 50 MP), but other apps get 4096x3072 at most: asked for 8192x6144 (JPEG or YUV, any camera id 0-5) the camera configures the session and then delivers 1920x1440; RAW at that size is rejected. No Hi-Res entry therefore. Constrained high speed works at 1080p 240/120 and 720p 120 (the recorder got frames in every attempt of 21:03). 2026-12-23 (report of 10:44, feature hunt): 4K at 60 and at 120 fps and 1080p at 60 fps arrive in an ordinary session with the MediaTek high frame rate key (4K at 60 also without it), although the camera lists 30 at most; see `found`. With a RAW stream in the session camera 0 stays on its main lens whatever the zoom.",
+  "notes": "From the report of 2026-12-20 (Android 17, MT6991). Camera 0 is the logical back camera over 2 (main, 23 mm), 3 (ultra-wide, 15 mm) and 4 (tele, 114 mm) and switches lenses by zoom ratio 0.6-10; nothing needs overriding. Hidden camera 5 is a second logical camera with zoom up to 100x but without extensions; it is not used. The HAL lists no still size above 4096x3072 for any camera and no maximum-resolution stream map, so the 50 MP readout is not reachable and there is no Hi-Res mode. Vendor extensions on camera 0: AUTO, BOKEH, NIGHT. High speed video: 1080p at 240 fps, 2160p at 120 fps. 2026-12-22: sensors are OVX9100 (main, 50 MP), OV13B (ultra-wide), S5KJN5 (tele, 50 MP), but other apps get 4096x3072 at most: asked for 8192x6144 (JPEG or YUV, any camera id 0-5) the camera configures the session and then delivers 1920x1440; RAW at that size is rejected. No Hi-Res entry therefore. Constrained high speed works at 1080p 240/120 and 720p 120 (the recorder got frames in every attempt of 21:03). 2026-12-23 (report of 10:44, feature hunt): 4K at 60 and at 120 fps and 1080p at 60 fps arrive in an ordinary session with the MediaTek high frame rate key (4K at 60 also without it), although the camera lists 30 at most; see `found`. With a RAW stream in the session camera 0 stays on its main lens whatever the zoom. 2026-12-23 (report of 14:21, 0.0.2-alpha): `found` is this report's feature hunt, camera by camera; every rate in it also arrives without the MediaTek key. 120 fps needs the frame rate range asked for as [120, 120] although the camera lists none; 4096x3072 gives 30 fps at most on cameras 0, 2 and 5. Slow motion delivers fewer frames than it lists in dim light (120 at 1080p 240).",
   "slowMotion": "1920x1080@240",
   "hideCameraIds": [
     "5"
@@ -28,13 +28,38 @@
         "recipe": "mtk-hfps",
         "size": "3840x2160",
         "fps": 120
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 120
       }
     ],
     "1": [
       {
         "recipe": "mtk-hfps",
+        "size": "3280x2464",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "3264x1836",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
         "size": "1920x1080",
         "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 120
       }
     ],
     "2": [
@@ -52,16 +77,51 @@
         "recipe": "mtk-hfps",
         "size": "1920x1080",
         "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 120
       }
     ],
     "3": [
       {
         "recipe": "mtk-hfps",
+        "size": "4000x3000",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "4000x2250",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
         "size": "1920x1080",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
         "fps": 60
       }
     ],
     "4": [
+      {
+        "recipe": "mtk-hfps",
+        "size": "4096x3072",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "4096x2304",
+        "fps": 60
+      },
       {
         "recipe": "mtk-hfps",
         "size": "3840x2160",
@@ -71,6 +131,33 @@
         "recipe": "mtk-hfps",
         "size": "1920x1080",
         "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 60
+      }
+    ],
+    "5": [
+      {
+        "recipe": "mtk-hfps",
+        "size": "3840x2160",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1920x1080",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 60
+      },
+      {
+        "recipe": "mtk-hfps",
+        "size": "1280x720",
+        "fps": 120
       }
     ]
   }

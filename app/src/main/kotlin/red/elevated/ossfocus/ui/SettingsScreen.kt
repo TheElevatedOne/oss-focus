@@ -714,6 +714,15 @@ fun SettingsPage(page: String, activity: MainActivity, cam: CameraController, pr
                         note = "Comes up when you swipe along the lens buttons. Slider: the bar stays and you move its head, " +
                             "right zooms in. Wheel: the head stays in the middle and you turn the wheel, left zooms in.",
                     )
+                    Choice(
+                        prefs, P.zoomReach, "Zoom reach",
+                        listOf(
+                            "camera" to "As far as the camera zooms by itself", "lens" to "As far as the longest lens goes on its own",
+                            "100" to "100×", "200" to "200×",
+                        ),
+                        note = "Past the camera's own zoom the longest lens runs alone. Past that the app enlarges the picture, which makes it soft; " +
+                            "videos, RAW and HEIC files are not enlarged.",
+                    )
                     Toggle(prefs, P.shutterSound, "Shutter sound")
                     Choice(prefs, P.shutterTone, "Which sound", red.elevated.ossfocus.media.Tones.kinds, enabled = prefs[P.shutterSound]) {
                         if (it != "system") red.elevated.ossfocus.media.Tones.play(it)

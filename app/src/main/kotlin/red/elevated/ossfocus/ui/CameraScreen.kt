@@ -101,6 +101,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
@@ -125,6 +126,8 @@ import red.elevated.ossfocus.settings.Prefs
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import red.elevated.ossfocus.camera.PanoType
+import red.elevated.ossfocus.camera.PanoMath
 
 @Composable
 fun CameraScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, onSettings: () -> Unit, onModes: () -> Unit) {
@@ -390,15 +393,25 @@ fun CameraScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, on
             val covered = (top + h - (maxHeight - controlsHeight)).coerceAtLeast(0.dp)
 
             Box(Modifier.align(Alignment.TopCenter).offset(y = top).size(w, h).clip(RoundedCornerShape(20.dp))) {
-                if (hasPermission) Preview(cam, st.previewSize, activity, lookMatrix, viewLut) { viewRef = it }
-                PreviewGestures(cam, st, prefs)
-                if (showOverlay) {
-                    val an by cam.analyzer.out.collectAsState()
-                    an.overlay?.let {
-                        Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.None)
+                // Zoom past what the camera reaches: the app enlarges the middle of what it gets, here as in the photo.
+                // Panoramas taken frame by frame: the live picture small in the middle of a dark space the frames hang in.
+                val space = st.mode == Mode.PANORAMA && st.panoType != PanoType.SWEEP
+                val viewScale = if (space) PanoMath.SPACE_VIEW else st.enlarge
+                if (space) {
+                    Box(Modifier.fillMaxSize().background(Color.Black))
+                    PanoShots(cam)
+                }
+                Box(Modifier.fillMaxSize().graphicsLayer { scaleX = viewScale; scaleY = viewScale }) {
+                    if (hasPermission) Preview(cam, st.previewSize, activity, lookMatrix, viewLut) { viewRef = it }
+                    if (showOverlay) {
+                        val an by cam.analyzer.out.collectAsState()
+                        an.overlay?.let {
+                            Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.None)
+                        }
                     }
                 }
-                GridOverlay(grid)
+                PreviewGestures(cam, st, prefs)
+                if (!space) GridOverlay(grid)
                 if (st.mode == Mode.DOCUMENT) {
                     val an by cam.analyzer.out.collectAsState()
                     DocOutline(an.quad)
@@ -408,7 +421,7 @@ fun CameraScreen(activity: MainActivity, cam: CameraController, prefs: Prefs, on
                 }
                 if (st.mode == Mode.PANORAMA && st.ready) PanoOverlay(st, cam)
                 if (showLevel) LevelOverlay()
-                if (st.ready && st.focus == null) FaceOverlay(live.faces)
+                if (st.ready && st.focus == null && viewScale <= 1.01f) FaceOverlay(live.faces)
                 FocusOverlay(st.focus)
 
                 if (st.switching == Switching.MODE || !st.ready && st.switching != Switching.LENS) {
@@ -839,7 +852,8 @@ private fun RecordingClock(st: CamState, level: Float) {
     Row(Modifier.clip(CircleShape).background(Vf.chip).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(9.dp).clip(CircleShape).background(if (st.paused) Vf.dim else Vf.record))
         Text(
-            "  %02d:%02d".format(s / 60, s % 60) + if (st.paused) "  PAUSED" else "",
+            // Slow motion: with the frames a second that really arrive, which is what it will be slowed by.
+            "  %02d:%02d".format(s / 60, s % 60) + (if (st.paused) "  PAUSED" else "") + (if (st.slowFps > 0f) "  ·  %.0f fps".format(st.slowFps) else ""),
             color = Vf.content, fontSize = 13.sp, fontWeight = FontWeight.Bold,
         )
         if (level >= 0f) {
